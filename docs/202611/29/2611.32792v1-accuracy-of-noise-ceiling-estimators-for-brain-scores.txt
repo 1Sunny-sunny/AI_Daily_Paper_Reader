@@ -1,0 +1,5093 @@
+Accuracy of Noise Ceiling Estimators for Brain Scores
+Aude Maier
+Lucas Gruaz
+Martin Schrimpf∗
+Johanni Brea∗
+EPFL, Lausanne, Switzerland
+{aude.maier,lucas.gruaz,martin.schrimpf,johanni.brea}@epfl.ch
+Abstract
+The internal activations of modern machine learning models align surprisingly
+well with the activities recorded in real brains. In the last five years, the align-
+ment between encoding models and brain activities, often called brain scores,
+has steadily increased. Because brain recordings are noisy, there exists an upper
+bound to the brain scores that any model can achieve. This bound, called the noise
+ceiling, is crucial for two reasons: it determines whether further improvements
+in model performance are possible, and it enables meaningful comparisons of
+brain scores across benchmarks. The field has developed multiple approaches to
+estimate noise ceilings, but the statistical properties of existing estimators remain
+poorly understood, leaving it unclear in which experimental settings they provide
+reliable estimates. Here, we introduce a unified mathematical framework for brain
+recordings, use it to derive closed-form expressions for four commonly used noise
+ceiling estimators, and provide theoretical predictions for the behavior of each
+estimator. We validate the theoretical predictions with simulations that we compare
+to noise ceiling estimates in existing fMRI and EEG datasets. We find that the
+existing methods underestimate the true noise ceiling in different settings. We
+conclude with recommendations for best practice in different situations.
+1
+Introduction
+A central goal of NeuroAI is to build computational models that not only solve tasks the brain solves,
+but do so with internal representations that match those of biological neural circuits (Yamins and
+DiCarlo, 2016; Schrimpf et al., 2020; Doerig et al., 2023; Sadeh and Clopath, 2025). The dominant
+empirical instrument for testing this match is the brain score: a measure of how well a model’s
+internal activations predict neural responses to a shared stimulus set, typically via a linear readout
+fit on a training split and evaluated on held-out data (e.g., Schrimpf et al., 2018). Since the first
+demonstrations that task-optimized CNNs predict ventral-stream responses better than hand-designed
+models, brain scores have proliferated across modalities: vision (Yamins et al., 2014; Khaligh-Razavi
+and Kriegeskorte, 2014; Schrimpf et al., 2018; Cadena et al., 2019), audition (Kell et al., 2018;
+Tuckute et al., 2023), and language (Wehbe et al., 2019; Schrimpf et al., 2021; Caucheteux et al.,
+2023; Lei et al., 2026; AlKhamissi et al., 2025). They have substantially improved as architectures
+and training data have scaled (Antonello et al., 2023; Gokce and Schrimpf, 2025).
+Brain scores should be measured relative to what is achievable. Neural recordings are noisy: trial-
+to-trial variability, measurement noise, and finite sampling all place a hard ceiling on the variance
+any deterministic model can hope to predict (Hsu et al., 2004; Sahani and Linden, 2002; Schoppe
+et al., 2016). This noise ceiling is what separates a model that has captured the stimulus-driven signal
+from one that has room to improve. Without it, absolute brain scores are hard to interpret, as they
+confound model quality with data reliability. The noise ceiling reframes the question from “how high
+∗Joint supervision
+40th Conference on Neural Information Processing Systems (NeurIPS 2026).
+arXiv:2611.32792v1  [cs.AI]  24 Nov 2026
+
+
+is the score?” to “how much of the explainable variance has been explained?”, a quantity on which
+models can be fairly compared across datasets, regions, and recording modalities.
+Estimating the noise ceiling, however, is harder than it looks. The literature contains multiple proce-
+dures. Sahani and Linden (2002) introduced the explainable signal power estimator (SPE) to measure
+the fraction of stimulus-related variance of neural responses captured by models. Hsu et al. (2004)
+introduced the normalized correlation coefficient CCnorm, which expresses model performance as a
+fraction of an estimated upper bound CCmax computed via split-half reliability with Spearman–Brown
+correction. Schoppe et al. (2016) showed that CCnorm is preferable over the SPE in certain settings,
+and derived an alternative way of computing CCmax from signal power without resampling, avoiding
+computational expenses of the split-half procedure. Lage-Castellanos et al. (2019) extended this anal-
+ysis to fMRI, comparing Monte Carlo, split-half, and analytic noise ceiling estimators across noise
+structures and regularization regimes. Schrimpf et al. (2021) introduced an extrapolation procedure
+used in Brain-Score. van Bree et al. (2025) clarified a common misinterpretation of noise ceilings
+in model evaluation, showing that split-half reliability is often incorrectly treated as a maximum
+achievable correlation rather than a bound on explainable variance (R2). They demonstrate that this
+confusion can lead to inflated or misleading scores for model performance.
+In this work, we revisit the noise ceiling from the ground up. We review the main families of
+estimators, derive analytical expressions under a generative model of brain signals, and characterize
+the assumptions and failure modes of each. Empirically, we show the qualitative match between
+model predictions and noise ceiling estimates on fMRI and EEG data. We close with concrete
+recommendations for which estimator to use, with the aim of putting brain-score comparisons on
+firmer statistical footing.
+2
+Background
+Brain recordings obtained from a stimulus-driven experiment can be represented as a set of vectors
+{v1, . . . , vm}, vi ∈RT . Each vector vi corresponds to the response of a single recording unit,
+e.g. a voxel in the case of fMRI or an electrode in the case of EEG. If the experiment involves a
+single continuous stimulus (e.g., watching a movie or listening to a story), T is the duration of the
+stimulus divided by the temporal resolution of the recording device, and vi,t denotes the signal of
+recording unit i at timestep t. For experiments consisting of a sequence of discrete stimuli, each
+index t designates one stimulus and T is the total number of stimuli. Noise ceiling computations
+rely on experiments where the same stimuli are presented multiple times, and the resulting trials are
+used to assess the consistency of the brain response. We denote by v(ℓ)
+i , ℓ∈{1, . . . , n} the signal
+recorded from unit i during trial ℓ. Depending on the experimental setting, the trials can refer to
+multiple presentations of the same stimuli to the same subject, or to single presentations of the stimuli
+to different subjects. While these two settings have different statistical interpretations, which we
+discuss later, they can be handled within a unified framework.
+Encoding Models and Brain Scores
+Encoding models aim to provide a mapping from the stimulus
+space to the brain recording space, i.e. predicting the brain response ˆvi for each recording unit i
+given the sequence of stimuli t = 1, . . . , T. In this work, we focus on encoding models and do not
+consider the Representational Similarity Analysis (RSA) framework. The performance of such a
+model is usually evaluated in a two-step procedure: i) compute per unit i a similarity Si between the
+predictions ˆvi and the actual recordings vi, and ii) compute the average score S =
+1
+m
+Pm
+i=1
+Si
+d
+NCi ,
+relative to some estimate d
+NCi of the noise ceiling of unit i. The most common similarity measure
+is the Pearson correlation2 Si = [
+Corrt(ˆvi, vi). The correlation can be computed either at the level
+of individual trials, [
+Corrt
+
+ˆv(ℓ)
+i , v(ℓ)
+i
+
+, or on the signal averaged across trials [
+Corrt (ˆvi, vi). The
+choice between these two approaches is usually driven by the experimental setting: within-subject
+repetitions are typically averaged to reduce noise, while across-subject trials are more commonly kept
+separate, both to preserve idiosyncratic signal and due to the difficulty of establishing a meaningful
+correspondence between recording units across subjects. Encoding models can learn a separate
+mapping for each subject through a training procedure on a held-out portion of the recorded signal.
+However, if the recordings contain variability that is neither deterministically driven by the stimulus
+nor captured by trial-specific parameters, no encoding model can achieve a perfect score.
+2 [
+Corrt(x, y) = 1
+T
+PT
+t=1(xt −µx)(yt −µy)/(σxσy), with average µx and empirical variance σ2
+x computed over time
+2
+
+
+Noise Ceiling
+If we had access to the noise-free signal v∗(ℓ)
+i
+we could compute the noise ceiling
+for recording unit i as
+NCmean
+i
+= [
+Corrt (v∗
+i , vi) ,
+NCsingle
+i,ℓ
+= [
+Corrt
+
+v∗(ℓ)
+i
+, v(ℓ)
+i
+
+,
+(1)
+depending on whether the encoding model predicts trial-averaged responses or individual trials. This
+noise ceiling would constitute an upper bound on the score achievable by any encoding model on
+a given dataset {v(ℓ)
+1 , . . . , v(ℓ)
+m }n
+ℓ=1. However, since the noise-free signals v∗(ℓ)
+i
+are unknown, the
+noise ceiling cannot be computed directly. Several methods have been proposed to estimate it from
+the observed recordings alone. Five such methods are commonly used in the literature and fall into
+two families: those targeting NCmean and those targeting NCsingle. Table 3 provides a list of papers
+that use each of these methods. We describe each of these methods in the remainder of this section.
+2.1
+Noise Ceiling for Trial-Averaged Responses
+Two methods are commonly used to estimate NCmean. Both assume each recording decomposes
+as v(ℓ)
+i
+= v∗
+i + η(ℓ)
+i , where v∗
+i is perfectly shared across trials and η(ℓ)
+i
+are i.i.d. with variance σ2
+η
+(Hsu et al., 2004; Schoppe et al., 2016). Under this model and in the limit of long recordings, the true
+noise ceiling is
+NCmean
+i
+= [
+Corrt (v∗
+i , v∗
+i + ηi) =
+s
+σ2s
+σ2s +
+σ2η
+n
+,
+(2)
+where σ2
+s = d
+Vart(v∗
+i ). In the Split-Half Reliability with Spearman-Brown Correction (SHSB)
+method, the n trials are split into two equal halves and their respective averages correlated. Since each
+half-average contains twice the noise of the full average, the Spearman-Brown correction is applied
+(Hsu et al., 2004; van Bree et al., 2025). The procedure is repeated over multiple random splits and
+results are averaged (Table 1). An alternative approach (Schoppe et al., 2016; Lage-Castellanos et al.,
+2019; Allen et al., 2022), the Across-Trial Variance method (ATV), estimates the signal variance
+using σ2
+s = σ2
+total −σ2
+η/n, where the total variance σ2
+total is estimated as d
+Vart(vi) and the noise
+variance σ2
+η as the average across-trial variance at each timestep (Table 1).
+2.2
+Noise Ceiling for Single-Trial Responses
+Some experiments involve a single long continuous recording per subject (e.g. a movie or story
+(Freteault et al., 2025; Chen et al., 2017; Wehbe et al., 2019)), with trials corresponding to different
+subjects. For low-variability sensory areas, researchers average across subjects and apply SHSB or
+ATV (Tang et al., 2025; Tuckute et al., 2024). For higher-level areas (e.g. language), inter-subject
+variability is substantial and anatomical misalignment may cancel shared signals, so encoding models
+are fit per subject and NCsingle must be estimated instead. We summarize three commonly used
+estimators. Leave-One-Out Correlation (LOOC): each trial v(ℓ)
+i
+is correlated against the leave-
+one-out average v(−ℓ)
+i
+:=
+1
+n−1
+P
+ℓ′̸=ℓv(ℓ′)
+i
+, and results are averaged over trials. Trial-To-Mean
+Correlation (TTMC): same as LOOC, except the individual trial is included in the average it is
+compared against. Leave-One-Out Prediction (LOOP) introduced by Schrimpf et al. (2021), a
+linear model is trained on a pool of n trials to predict the held-out trial v(ℓ)
+i , mirroring the encoding
+model training procedure. The pool size n is varied, and the noise ceiling extrapolated to n →∞by
+fitting d
+NC
+LOOP
+i,ℓ
+(n) = d
+NC
+∞
+i,ℓ
+ 1 −e−n/τ0
+(Table 1).
+3
+Results
+3.1
+Generative Model of Brain Recordings
+We define a recording v(ℓ)
+i
+= {v(ℓ)
+i,t }t>0 as a stochastic process. Each trial ℓcarries attributes θ(ℓ) that
+are fixed within the trial but may differ between trials, such as the experimental setup, the internal
+state of the subject, or the identity of the subject. We define the reproducible part of the signal as the
+conditional expectation v∗(ℓ)
+i,t
+= E
+
+vi,t | θ(ℓ)
+, the expectation being taken over everything that is not
+reproducible within the trial, and the noise as η(ℓ)
+i,t = v(ℓ)
+i,t −v∗(ℓ)
+i,t . The attributes θ(ℓ) are identical for
+all ℓonly when the trials are repeated presentations under identical conditions, in which case v∗
+i,t is
+the same for every trial.
+3
+
+
+Table 1: Noise ceiling estimator formulas. Negative values under the square root are thresholded at
+zero; SHSB additionally averages over multiple random splits. v: trial average, v(−ℓ)
+i
+: trial average
+excluding trial ℓ, v(1)
+i : average over (randomly selected) first half of trials, bv(ℓ)
+i : linear prediction
+given all other trials
+Trial-averaged
+
+d
+NC
+mean
+i
+
+Single-trial
+
+d
+NC
+single
+i,ℓ
+
+SHSB
+v
+u
+u
+u
+t
+2 [
+Corrt
+
+v(1)
+i
+, v(2)
+i
+
+1 + [
+Corrt
+
+v(1)
+i
+, v(2)
+i
+
+LOOC
+[
+Corrt
+
+v(ℓ)
+i , v(−ℓ)
+i
+
+TTMC
+[
+Corrt
+
+v(ℓ)
+i , vi
+
+ATV
+v
+u
+u
+t d
+Vart(vi) −1
+n
+1
+T
+P
+t d
+Varℓ
+
+v(ℓ)
+i,t
+
+d
+Vart(vi)
+LOOP
+[
+Corrt
+
+v(ℓ)
+i , bv(ℓ)
+i
+
+The centered reproducible responses v∗(ℓ)
+i
+−⟨v∗(ℓ)
+i
+⟩, where ⟨·⟩denotes the average over time, span a
+subspace of RT of dimension K ≤nm. For any basis {ϕk}K
+k=1 of this subspace that is orthonormal
+over time, i.e. ⟨ϕkϕk′⟩= 1 if k = k′ and 0 otherwise, the signal recorded from unit i during trial ℓ
+can be written as
+v(ℓ)
+i
+= b(ℓ)
+i
++
+K
+X
+k=1
+w(ℓ)
+ik ϕk + η(ℓ)
+i ,
+v∗(ℓ)
+i
+= b(ℓ)
+i
++
+K
+X
+k=1
+w(ℓ)
+ik ϕk,
+(3)
+where b(ℓ)
+i
+:= ⟨v∗(ℓ)
+i
+⟩is a constant offset, w(ℓ)
+ik := d
+Covt(v∗(ℓ)
+i
+, ϕk) are trial- and unit-specific mixing
+weights, and η(ℓ)
+i
+is the noise defined above.
+Latent signals
+This linear decomposition provides a useful interpretation: the basis signals ϕk
+can be seen as latent signals of neural activity elicited by the stimulus. This interpretation builds on
+the view that stimulus-driven brain activity lives in a low-dimensional subspace of the full space of
+neural activity (Cunningham and Yu, 2014; Gao et al., 2017), so that K is typically much smaller
+than the number of neurons, although it might exceed the number m of measured units. Moreover,
+the inter-subject correlation literature shows that stimulus-driven responses are largely shared across
+subjects (Hasson et al., 2004; Simony et al., 2016), suggesting that there exists a subspace of neural
+activity common to all subjects. This formulation is similar to the Shared Response Model (Chen
+et al., 2015) and related functional alignment approaches (Haxby et al., 2020), which decompose
+the stimulus-driven component of fMRI recordings into shared latent signals and subject-specific
+mixing weights. It is also what encoding models presuppose: a single model produces features shared
+across subjects, and a subject-specific linear readout is fitted to each, implying that the reproducible
+responses lie in a common subspace spanned by the model features. In this view, K is a lower
+bound on the number of features a model needs. The framework is intentionally kept general across
+recording modalities.
+Mixing weights and regimes
+The weights w(ℓ)
+ik describe how strongly each latent signal ϕk
+is expressed in the reproducible response of unit i during trial ℓ. In the ideal case where every
+trial presents the same stimuli to the same subject under exactly the same conditions (i.e. the
+attributes θ(ℓ) are constant), the weights are identical for every trial w(ℓ)
+ik = wik. We call this the
+homogeneous regime. When trials correspond to different subjects, differences in anatomy and
+functional organization lead each subject to express the latent signals differently. Even within a single
+subject, changes in the experimental setting or in the internal state of the subject can change how the
+latent signals are expressed from one trial to the next. In both cases, the weights differ between trials,
+and we speak of the heterogeneous regime. The homogeneous regime should therefore be seen as an
+idealization. Repeated trials on a single subject can approach it, whereas trials drawn from different
+subjects generally do not satisfy it.
+Noise
+The noise term η(ℓ)
+i
+captures all variability in the recorded signal that is not reproducible
+within the trial. It can arise from several sources, such as the intrinsic stochasticity of neural processes,
+4
+
+
+ongoing activity that is not driven by the stimulus, or the noise introduced by the recording device. It
+can exhibit temporal correlations, and its variance may depend on the signal and vary over time or
+between trials.
+By substituting the signal model and the noise-free component of (3) into the noise ceiling estimators
+presented in Sec. 2, we can derive closed-form expressions for them. This allows us to assess, for
+each method, under what conditions it provides an accurate estimate of the true noise ceiling and
+where it may fall short. We carry out this analysis in the following paragraphs, treating the NCmean
+and NCsingle estimators in turn.
+Notation and assumptions
+For each unit i, we write ¯wik :=
+1
+n
+Pn
+ℓ=1 w(ℓ)
+ik for the average
+weights across trials, and d
+Varℓ[wik] :=
+1
+n
+Pn
+ℓ=1
+
+w(ℓ)
+ik −¯wik
+2
+for their variance. Similarly,
+we write σ2
+i,ℓ:=
+1
+T
+PT
+t=1 Var
+
+η(ℓ)
+i,t
+
+for the noise variance of trial ℓaveraged over time, and
+¯σ2
+i := 1
+n
+Pn
+ℓ=1 σ2
+i,ℓfor its average over trials. All analytical results rely on four assumptions, stated
+formally in Appendix B.2: (1) the noise of different trials η(ℓ)
+i , η(ℓ′)
+i
+is independent, conditionally on
+the attributes {θ(ℓ)}n
+ℓ=1 (the noise of different units within a trial may be correlated); (2) the noise-free
+signals v∗(ℓ)
+i,t
+are bounded; (3) the noise η(ℓ)
+i,t has absolutely summable temporal autocovariance, i.e.
+its autocorrelation over time decays quickly; and (4) the squared noise η(ℓ)
+i,t
+2 has finite variance
+and absolutely summable temporal autocovariance. These assumptions are discussed in Sec. 4.
+Furthermore, the closed-form expressions below only hold for units i whose stimulus-driven part is
+non-zero, i.e. d
+Vart (¯v∗
+i ) > 0 for trial-averaged noise ceiling and d
+Vart
+
+v∗(ℓ)
+i
+
+> 0 for single-trial
+noise ceiling, so that the quantities from (1) are well-defined.
+3.2
+Noise Ceiling for Trial-Averaged Responses
+As derived in Appendix B.4.1, the true noise ceiling for trial-averaged responses of unit i is
+NCmean
+i
+=
+v
+u
+u
+t
+PK
+k=1 ¯w2
+ik
+PK
+k=1 ¯w2
+ik + ¯σ2
+i /n
++ εT ,
+(4)
+where εT is a random error term with bias |E [εT ]| ≤c/T and mean squared error E
+
+ε2
+T
+
+≤c/T,
+for a constant c that depends only on the bounds in our assumptions. For long recordings, NCmean
+i
+approaches the leading term in (4), its random fluctuations around it shrink like T −1/2, and its
+systematic bias like T −1. One observes that the noise ceiling converges to 1 as n →∞. Note that in
+the homogeneous regime, d
+Varℓ[wik] = 0 and (4) converges to (2).
+ATV estimator
+As derived in Appendix B.4.2, the ATV estimator is given by
+d
+NC
+ATV
+i
+=
+v
+u
+u
+t
+"P
+k ¯w2
+ik −
+1
+n−1
+P
+k d
+Varℓ[wik]
+P
+k ¯w2
+ik + ¯σ2/n
+#
++
++ εmax
+T
+=
+v
+u
+u
+t
+"
+ NCmean
+i
+2 −
+1
+n−1
+P
+k d
+Varℓ[wik]
+P
+k ¯w2
+ik + ¯σ2/n
+#
++
++ εmax
+T
+,
+(5)
+where [x]+ := max(0, x) and the random error term satisfies |E [εmax
+T
+]| ≤(c/T)1/4 and
+E
+h
+(εmax
+T
+)2i
+≤(c/T)1/2, for a constant c that depends neither on T nor on n. These bounds
+are weaker than those of εT because the threshold max(0, ·) is not differentiable at zero. Denoting
+by xi the argument of the square root, if xi is bounded away from zero uniformly in T, the error term
+becomes εT and the 1/T rate is recovered. However, this rate is only reached once the fluctuations of
+the estimation of xi are small compared to xi. For units with weak signal (small xi), at small T these
+fluctuations are large compared with the distance between xi and zero and the error is of order T −1/4.
+In this transient regime, the error is dominated by an upward bias since the threshold sets to zero the
+realizations that are randomly too low, but keeps those that are randomly too high. Additionally, the
+leading term of d
+NC
+ATV
+i
+underestimates the true noise ceiling by a term of order O (1/n), which
+vanishes in the homogeneous regime.
+SHSB estimator
+We write (A, B) for a split of the n trials into two halves of size n/2, and S for
+the collection of r splits over which the Spearman–Brown corrected correlations are averaged. As
+5
+
+
+derived in Appendix B.4.3, if for every split d
+Covt
+ v∗A
+i , v∗B
+i
+
+≥0, then
+d
+NC
+SHSB
+i
+=
+v
+u
+u
+t1
+r
+X
+(A,B)∈S
+P
+k ¯w2
+ik −∆w
+AB
+P
+k ¯w2
+ik + ¯σ2
+i /n −∆sd
+AB
++ εmax
+T
+,
+(6)
+where ∆w
+AB := 1
+4
+P
+k
+ ¯wA
+ik −¯wB
+ik
+2 and ∆sd
+AB := 1
+4
+qP
+k
+ ¯wA
+ik
+2 + 2¯σ2
+A
+n
+−
+qP
+k
+ ¯wB
+ik
+2 + 2¯σ2
+B
+n
+2
+with ¯σ2
+A :=
+2
+n
+P
+ℓ∈A σ2
+i,ℓ(and similarly for B). The term ∆w
+AB measures how much the latent
+weights differ between the two halves, and ∆sd
+AB measures how much the standard deviations over
+time of the two half-averages differ. The error term εmax
+T
+behaves as for the ATV estimator: it
+becomes εT when the argument of the square root is bounded away from zero uniformly in T, but for
+units with weak signal it is of order T −1/4 at small T.
+The SHSB and ATV estimators are closely related. When S contains all possible splits, the average
+of ∆w
+AB over splits is exactly
+1
+n−1
+P
+k d
+Varℓ[wik] (Lemma 5). The averaged numerators therefore
+coincide with the numerator of (5), and both estimators share the same O (1/n) underestimation due
+to the heterogeneity of the signal across trials. They differ only through ∆sd
+AB in the denominators.
+3.3
+Noise Ceiling for Single-Trial Responses
+The true noise ceiling NCsingle
+i,ℓ
+, derived in Appendix B.5.1, is given by
+NCsingle
+i,ℓ
+=
+v
+u
+u
+u
+u
+t
+P
+k
+
+w(ℓ)
+ik
+2
+P
+k
+
+w(ℓ)
+ik
+2
++ σ2
+ℓ
++ εT .
+(7)
+Unlike the trial-averaged case, it does not depend on the number of trials n, it is determined solely by
+the signal-to-noise ratio of the individual recording unit.
+LOOC and TTMC estimators
+The expressions for the LOOC and TTMC estimators, detailed in
+Appendices B.5.2 and B.5.3, are
+d
+NC
+LOOC
+i,ℓ
+= NCsingle
+i,ℓ
+·
+P
+k w(ℓ)
+ik ¯w(−ℓ)
+ik
+sP
+k
+
+w(ℓ)
+ik
+2 P
+k
+
+¯w(−ℓ)
+ik
+2
++
+¯σ2
+(−ℓ)
+n−1
+ + εT ,
+d
+NC
+TTMC
+i,ℓ
+= NCsingle
+i,ℓ
+·
+P
+k w(ℓ)
+ik ¯wik +
+σ2
+ℓ
+n
+sP
+k
+
+w(ℓ)
+ik
+2 P
+k ¯w2
+ik + ¯σ2
+n
+ + εT .
+(8)
+As n becomes large, both expressions approach NCsingle
+i,ℓ
+· cosk
+
+w(ℓ)
+i , wi
+
++ εT , with cosk(·, ·)
+the cosine similarity across k. However, in the heterogeneous setting, this limit is strictly lower
+than NCsingle
+i
+. Notably, this bias arises because encoding models produce a separate prediction
+for each trial. Other approaches that make a single prediction shared across all trials, such as
+Representational Similarity Analysis (RSA) (Kriegeskorte et al., 2008), are not affected by this bias.
+In the homogeneous regime, both estimators converge to the true noise ceiling NCsingle
+i,ℓ
+as n →∞,
+up to εT . The LOOC estimator always approaches it from below. The TTMC estimator approaches it
+from above as long as the noise variance of trial ℓis at least half the average noise variance across
+trials, σ2
+ℓ≥¯σ2/2.
+LOOP estimator
+LOOP does not admit a closed form in terms of the weights, but its behavior can
+be described geometrically (Appendix B.5.4). When T is large compared to the number p = m(n−1)
+of predictors, d
+NC
+LOOP
+i,ℓ
+= NCsingle
+i,ℓ
+cos α(ℓ), where α(ℓ) is the angle between v∗(ℓ)
+i
+and the space
+spanned by the predictors. LOOP is therefore a lower bound on the single-trial noise ceiling, at
+least as large as LOOC in the large T/p limit. As n grows while keeping T/p large, α(ℓ) decreases
+and LOOP eventually reaches the true noise ceiling, even in the heterogeneous regime. In practice,
+6
+
+
+(c)
+(b)
+(d)
+(a)
+Shared signals
+Trial-specific
+signals (noise)
+Mixing weights
+Noise
+...
+...
+HRF
+Poisson events
+Exponential duration
+Different trial-specific signals
+Shifted mixing weights
+Figure 1: Signal and trial generation. (a) To mimic the fMRI BOLD response to a continuous
+stimulus, signals are generated by convolving an event time series with the hemodynamic response
+function (HRF). (b) To mimic the response to a set of randomly ordered discrete stimuli, signals are
+generated as i.i.d. Gaussian processes. (c) A trial is generated by multiplying shared and trial-specific
+signals with trial-specific mixing weights, and adding Gaussian noise. (d) Two generated trials differ
+by their trial-specific signals and their (potentially) misaligned mixing weights. More details about
+the generative process are provided in Sec. 3.4.
+however, the number of time points T is limited, and the generalization error of the fitted model grows
+with p, so that LOOP can in practice fall below LOOC. Its dependence on n therefore combines an
+increasing and a decreasing term, and has no simple universal form. In particular, the exponential
+form 1 −e−n/τ0 assumes a fast saturation and ignores the generalization error, both of which lead
+to underestimating the noise ceiling, which may explain why encoding model scores are frequently
+reported to exceed noise ceilings estimated with this method (Aw et al., 2024).
+3.4
+Experimental Results
+In this section, we evaluate the noise ceiling estimators both on synthetic brain recordings and real
+fMRI and EEG data. The synthetic dataset, built as a specific setting of our general mathematical
+framework, provides a quantitative comparison between the true noise ceiling, the closed-form
+expressions derived in Sec. 3.2 and 3.3, and the empirical estimates. The real datasets provide
+a qualitative validation of the theoretical and synthetic results, across different modalities and
+experimental settings. All results except LOOP were computed on a single CPU in less than a
+day in total. LOOP was computed on a single NVIDIA A100 GPU (80 GB) in approximately
+one day. The code used to generate all figures is available at https://github.com/AudeMaier/
+noise-ceiling.
+fMRI and EEG datasets
+We evaluate the noise ceiling estimators on three datasets. In each case,
+we describe the data in terms of n trials, m recording units, and a stimulus sequence of length T.
+• THINGS fMRI1: an fMRI dataset (Hebart et al., 2023) in which 3 participants viewed
+sequences of images from the THINGS database (Hebart et al., 2019) while being scanned
+on a 3T MRI scanner. Each participant underwent 12 sessions, over which 100 images were
+repeated. We use the response estimates (β values) obtained from a general linear model
+(GLM) for voxels in V1 of the first participant. The resulting dataset contains n = 12 trials
+from a single participant, m = 1049 units (voxels in V1), and T = 100 images.
+• THINGS EEG2: an EEG dataset (Gifford et al., 2022) in which 10 participants viewed
+sequences of images from the THINGS database (Hebart et al., 2019). The preprocessed data
+contain signals from 17 channels, sampled at 100 Hz. Each subject underwent 4 sessions,
+each containing 20 repetitions of the same 200 images. We only use data from the first
+participant, and treat every combination of channel and time point as a separate unit. The
+resulting dataset contains n = 80 trials from a single participant, m = 1700 units (channels
+× time points), and T = 200 images.
+• Sherlock dataset: an fMRI dataset (Chen et al., 2017) in which 16 participants watched
+the first episode of the BBC television series "Sherlock" (48 minutes), while being scanned
+on a 3T MRI scanner. We preprocessed the data using fMRIPrep (Esteban et al., 2019)
+and mapped them into MNI space. We isolated V1 and IT brain regions using the Harvard-
+7
+
+
+Oxford atlas. In summary, the dataset contains n = 16 inter-subject trials, with m = 623
+units (voxels, 296 in V1 and 327 in IT), and a sequence length of T = 1976 time points.
+The Sherlock dataset is clearly in the heterogeneous regime as its trials are different subjects, whose
+brains differ anatomically and functionally. The THINGS fMRI1 and EEG2 datasets are more
+ambiguous. Their trials are repetitions in the same participant, however they are spread across several
+sessions, which can introduce some heterogeneity (e.g. different electrode positions or internal state
+from one session to the next). We nevertheless assume homogeneity when generating the synthetic
+data that mimic these two datasets, and discuss the consequences of a possible heterogeneity in Sec. 4.
+Synthetic brain recordings
+We construct synthetic datasets consisting of n trials of m = 10 × 10
+voxels arranged on a 2D grid, generated from the signal model of (3). The trial generation process is
+illustrated in Fig. 1. The shared signals ϕk can be constructed in two different ways. To mimic fMRI
+BOLD signals corresponding to one long continuous stimulus (Sherlock dataset), the signals ϕk are
+obtained by simulating neural events according to a Poisson process (λ = 0.1) with exponentially
+distributed durations (µ = 5), producing a box-shaped time series. This time series is then convolved
+with a double-gamma hemodynamic response function (HRF) to produce BOLD-like signals with
+time resolution 1.5s. For experimental setups where subjects are shown a set of discrete stimuli
+reshuffled in each trial (THINGS fMRI1 and THINGS EEG2), the signals ϕk are generated as
+i.i.d. Gaussian processes. The noise term η(ℓ)
+i
+consists of two components. The first follows the
+same structure as the signal term: it is a linear combination of trial-specific signals ˜ϕ
+(ℓ)
+k′ , generated
+independently for each trial using the same procedure as the shared signals, with trial-specific
+mixing weights ˜w(ℓ)
+ik′. The fraction of shared signals among all (shared and trial-specific) signals
+is controlled by the parameter ρshared = K/(K + K′). The second noise term is white Gaussian
+noise whose standard deviation varies across voxels as σi = σ0 esZi with Zi ∼N(0, 1), so that
+σ0 is the median noise level and s controls its spread across voxels. The spatial structure of the
+mixing weights is inspired by Erhardt et al. (2012): for each signal ϕk, a center coordinate (xk, yk)
+is drawn uniformly on the grid, and the weight wik of voxel i is set to a Gaussian kernel of standard
+deviation σw evaluated at the distance between the voxel center and (xk, yk). In the homogeneous
+regime, the coordinates are fixed across trials, yielding constant weights wik. In the heterogeneous
+regime, the center coordinates are resampled for each trial as (x(ℓ)
+k , y(ℓ)
+k ) = (xk, yk)+(δx, δy), where
+(δx, δy) ∼U([−∆, ∆]2) is drawn independently for each trial, producing trial-specific weights w(ℓ)
+ik
+that vary around a common mean. The parameters ρshared, σ0, s, σw, and ∆can be varied to model
+different experimental settings and brain areas.
+Finite-T bias
+Fig. 2 shows the estimators as a function of the number of trials n for the three
+datasets and for synthetic datasets designed to mimic them. For the synthetic data, the empirical
+values can be compared with the leading term of their closed-form expressions; the gap between a
+solid line and the corresponding dotted black line estimates the bias E[εT ] of that estimator. The two
+lines match closely, except for ATV and SHSB at small n, which exhibit a positive bias when the
+noise ceiling is low. This is the transient regime described in Sec. 3.2, which arises for voxels with
+low true noise ceiling. As the true noise ceiling increases with n, the bias disappears for larger n.
+This phenomenon can be studied further by plotting the estimators as a function of T at fixed n, as
+done on the Sherlock dataset in Appendix D.
+Homogeneous regime
+Looking at the top two rows of Fig. 2, the leading terms of ATV and SHSB
+both overlap with NCmean, up to their finite-T biases. Here ∆sd
+AB = 0 because all trials have the
+same noise variance in the synthetic data, making ATV and SHSB equal. In the brain data, ATV
+and SHSB also nearly coincide, showing that ∆sd
+AB is small in practice. For the trial-specific noise
+ceiling, LOOC and TTMC correctly approach NCsingle as n grows, from below and from above,
+respectively.
+Heterogeneous regime
+In the bottom two rows of Fig. 2, ATV and SHSB underestimate NCmean
+by a term of order 1/n, consistently with their closed forms in the heterogeneous regime. This term
+grows with the variance of the weights across trials, which the synthetic data control through ∆and
+σw. The trial-specific estimators, LOOC and TTMC, converge to a common limit below NCsingle.
+TTMC is therefore no longer an upper bound as it falls below NCsingle from n ≈8 in both synthetic
+settings. LOOP lies above LOOC in both brain regions. In the synthetic data, however, it saturates far
+8
+
+
+3
+6
+9
+12
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+Synthetic Data
+3
+6
+9
+12
+Brain Data
+3
+6
+9
+12
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+Synthetic Data
+3
+6
+9
+12
+Brain Data
+0
+20
+40
+60
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+0
+20
+40
+60
+0
+20
+40
+60
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+0
+20
+40
+60
+4
+8
+12
+16
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+4
+8
+12
+16
+4
+8
+12
+16
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+4
+8
+12
+16
+4
+8
+12
+16
+Number of trials (n)
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+4
+8
+12
+16
+Number of trials (n)
+4
+8
+12
+16
+Number of trials (n)
+0.0
+0.2
+0.4
+0.6
+0.8
+Noise Ceiling Value
+4
+8
+12
+16
+Number of trials (n)
+THINGS fMRI1
+THINGS EEG2
+Sherlock V1
+Sherlock IT
+Homogeneous regime
+Heterogeneous regime
+NCmean
+NCSHSB
+NCATV
+NCsingle
+NCLOOC
+NCTTMC
+NCLOOP
+Figure 2: Noise ceiling estimators on synthetic and brain data. Each row corresponds to one dataset
+from Sec. 3.4. The left column shows the trial-averaged noise ceiling NCmean and its estimators,
+and the right column shows the single-trial noise ceiling NCsingle and its estimators, as a function of
+the number of trials n. Within each column, synthetic data and brain data are shown side by side,
+all values are averaged across units i = 1, . . . , m. The true noise ceilings (gray) are known only for
+the synthetic data. For the synthetic data, solid lines show the mean over 10 simulated datasets, with
+error bars giving asymptotic 95% confidence intervals (often smaller than the line width), and dotted
+black lines show the leading term of the corresponding closed form from Sec. 3.2, 3.3. The synthetic
+data are generated in the homogeneous regime (∆= 0) in the top two rows and in the heterogeneous
+regime (∆> 0) in the bottom two rows, with parameters chosen to mimic the brain data of each row
+(all parameters are given in Table 4, Appendix C). For each n, estimates are averaged over 50 random
+subsets of n trials. LOOP, which has no closed form, is shown only for Sherlock and its synthetic
+counterpart. THINGS fMRI1 and THINGS EEG2 have too few stimuli (100 and 200) to fit the ridge
+regression meaningfully, and in practice LOOP is used for across-subject repetitions.
+below NCsingle, so extrapolating it to large n with an exponential fit would still underestimate the
+noise ceiling. The true noise ceilings of the synthetic data should not be read as estimates of true
+ceilings of the brain data. Many parameter combinations reproduce the same estimator curves with
+different true noise ceilings. NCmean can in principle lie anywhere between ATV and 1, depending
+on the level of heterogeneity. The true noise ceilings of the synthetic data are only one plausible
+example of where those of the brain data could lie. Similarly, LOOP lying above LOOC is not
+evidence of heterogeneity. In the homogeneous regime, when the signal of neighboring units is
+correlated, LOOP can combine many units to average out more of their noise than LOOC.
+4
+Discussion
+In this work, we introduced a unified mathematical framework for brain recordings across modalities
+and used it to analyze the statistical properties of noise ceiling estimators across experimental settings.
+We identified two central regimes: the homogeneous regime, in which all trials express the latent
+signals with the same mixing weights, and the heterogeneous regime, in which these weights vary
+across trials. In the homogeneous regime, ATV recovers NCmean up to finite-T error terms. SHSB
+does so for even n when all trials have the same noise level. LOOC and TTMC converge to NCsingle
+as n grows. In the heterogeneous regime, ATV and SHSB underestimate NCmean by a term of order
+9
+
+
+Table 2: Recommended noise ceiling estimators.
+Trial-averaged (NCmean)
+Single-trial (NCsingle)
+Homogeneous
+ATV: unbiased up to finite-T effects
+LOOC: lower bound, TTMC: upper bound†
+Heterogeneous
+ATV: lower bound
+Highest of LOOC, LOOP and LOOP variants
+(selected on a validation set): lower bound
+†Requires the noise variance of the trial to be at least half the average noise variance, σ2
+ℓ≥¯σ2/2.
+1/n, and LOOC and TTMC converge to a limit below NCsingle. LOOP is the only estimator that
+can converge to NCsingle in this regime, but for realistic values of T its generalization error grows
+with the number of predictors, and in our synthetic data it saturates below NCsingle. Heterogeneity
+is typically important when trials correspond to different subjects, but it can also arise between
+sessions of the same subject, and even within a session: the response to a stimulus seen for the first
+time can differ from the response to its later presentations, once it has become familiar. How much
+heterogeneity these factors introduce is an important question for future work. If it is non-negligible,
+the estimators would underestimate the true noise ceiling also for datasets with repeated presentations
+in the same participant, such as THINGS-fMRI1 and THINGS-EEG2, although for ATV and SHSB
+this underestimation decreases with the number of repetitions.
+The analytical results rely on four assumptions (Assumptions 1–4). Noise that is correlated between
+trials violates the first one and inflates all estimators, which then treat the shared noise as signal.
+Stimulus-locked non-neuronal responses, such as changes in heart rate or gaze at specific events, do
+not violate it. They are reproducible across trials and therefore part of the signal, which a model of the
+stimulus could in principle predict. For trials recorded in the same run, shared noise can come from
+slow drifts, which are typically removed by high-pass filtering. The second assumption, boundedness
+of the signals, is trivial for any physical recording. The last two require that the noise and its squared
+amplitude have short memory, so that the error terms vanish as T grows. Slow drifts and persistent
+oscillations violate them and can lead to errors that decay slowly or not at all. They can be largely
+removed by high-pass filtering and nuisance regression, and the remaining memory can be evaluated
+empirically by observing the decay of the autocorrelation of the signals and of their squares.
+Table 2 summarizes which estimator to use depending on the regime and on whether the model is
+evaluated on trial-averaged or single-trial responses. In the homogeneous regime, the trial-averaged
+noise ceiling can be estimated without systematic error, whereas in the heterogeneous regime only
+lower bounds are available. In particular, TTMC should not be used as an upper bound in the
+heterogeneous regime. For single trials, variants of LOOP that reduce the generalization error at the
+cost of a larger angle α(ℓ) can also be used, for instance predicting each unit only from the same unit
+in the other trials, or from the average of the other trials. Taking, for each unit, the highest of LOOC,
+LOOP and its variants provides a tighter lower bound on NCsingle, provided that the estimator is
+selected on a validation set, to avoid biasing the estimate upwards. When only a lower bound on the
+noise ceiling is available, we recommend reporting brain scores as an interval: its lower end is the
+unnormalized brain score and its upper end is the brain score normalized by the lower bound, clipped
+at 1. A checklist of common pitfalls when computing noise ceilings is provided in Appendix E.
+Limitations
+While our framework provides a unified theoretical grounding for noise ceiling estima-
+tion, several theoretical and empirical limitations remain. First, the reproducible response is formally
+defined to include everything that is predictable given the attributes that are fixed within a trial. This
+choice matches the standard use of encoding models as predictors of the recorded responses. If the
+goal is instead to assess whether a model is brain-like, i.e. whether it captures what is common to
+brains, only the latent signals shared by most subjects should be considered, which would lower the
+true noise ceiling. The main conclusions of the paper would, however, still hold as differences in how
+the subjects mix these shared signals would still exist, resulting in downward biases of the estimators.
+Additionally, although we provide initial theoretical analysis for Leave-One-Out Prediction (LOOP),
+a complete theoretical treatment remains open. Empirically, our evaluation is restricted to fMRI and
+EEG datasets using visual (THINGS fMRI and THINGS EEG) or audiovisual (Sherlock) stimuli,
+leaving other modalities (invasive electrophysiology, magnetoencephalography) and other cognitive
+domains (language processing, motor control) unexamined. Finally, our empirical validation relies on
+consistency checks of the closed-form expressions using synthetic data generated under a particular
+case of our theoretical framework, and qualitative comparisons across three datasets, rather than an
+exhaustive quantitative benchmark across diverse experimental and synthetic setups.
+10
+
+
+Acknowledgment
+This work was supported by the Swiss National Science Foundation grant 200021-236436.
+References
+D. L. K. Yamins and J. J. DiCarlo, “Using goal-driven deep learning models to understand sensory
+cortex,” Nature Neuroscience, vol. 19, no. 3, pp. 356–365, Mar. 2016. [Online]. Available:
+http://dx.doi.org/10.1038/nn.4244
+M. Schrimpf, J. Kubilius, M. J. Lee, N. A. Ratan Murty, R. Ajemian, and J. J. DiCarlo, “Integrative
+Benchmarking to Advance Neurally Mechanistic Models of Human Intelligence,” Neuron, vol. 108,
+no. 3, pp. 413–423, Nov. 2020. [Online]. Available: http://dx.doi.org/10.1016/j.neuron.2020.07.040
+A. Doerig, R. P. Sommers, K. Seeliger, B. Richards, J. Ismael, G. W. Lindsay, K. P. Kording,
+T. Konkle, M. A. J. van Gerven, N. Kriegeskorte, and T. C. Kietzmann, “The neuroconnectionist
+research programme,” Nature Reviews Neuroscience, vol. 24, no. 7, pp. 431–450, Jul. 2023.
+[Online]. Available: https://www.nature.com/articles/s41583-023-00705-w
+S. Sadeh and C. Clopath, “The emergence of NeuroAI: bridging neuroscience and artificial
+intelligence,” Nature Reviews Neuroscience, vol. 26, no. 10, pp. 583–584, Oct. 2025. [Online].
+Available: https://www.nature.com/articles/s41583-025-00954-x
+M. Schrimpf, J. Kubilius, H. Hong, N. J. Majaj, R. Rajalingham, E. B. Issa, K. Kar, P. Bashivan,
+J. Prescott-Roy, F. Geiger, K. Schmidt, D. L. K. Yamins, and J. J. DiCarlo, “Brain-Score: Which
+Artificial Neural Network for Object Recognition is most Brain-Like?” Sep. 2018, pages: 407007
+Section: New Results. [Online]. Available: https://www.biorxiv.org/content/10.1101/407007v2
+D. L. K. Yamins, H. Hong, C. F. Cadieu, E. A. Solomon, D. Seibert, and J. J. DiCarlo, “Performance-
+optimized hierarchical models predict neural responses in higher visual cortex,” Proceedings of the
+National Academy of Sciences of the United States of America, vol. 111, no. 23, pp. 8619–8624,
+Jun. 2014.
+S.-M. Khaligh-Razavi and N. Kriegeskorte, “Deep Supervised, but Not Unsupervised, Models May
+Explain IT Cortical Representation,” PLOS Computational Biology, vol. 10, no. 11, p. e1003915,
+Nov. 2014. [Online]. Available: https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.
+pcbi.1003915
+S. A. Cadena, G. H. Denfield, E. Y. Walker, L. A. Gatys, A. S. Tolias, M. Bethge, and A. S.
+Ecker, “Deep convolutional models improve predictions of macaque V1 responses to natural
+images,” PLOS Computational Biology, vol. 15, no. 4, p. e1006897, 2019. [Online]. Available:
+https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1006897
+A. J. E. Kell, D. L. K. Yamins, E. N. Shook, S. V. Norman-Haignere, and J. H. McDermott, “A
+Task-Optimized Neural Network Replicates Human Auditory Behavior, Predicts Brain Responses,
+and Reveals a Cortical Processing Hierarchy,” Neuron, vol. 98, no. 3, pp. 630–644.e16, May 2018.
+[Online]. Available: https://www.cell.com/neuron/abstract/S0896-6273(18)30250-2
+G. Tuckute, J. Feather, D. Boebinger, and J. H. McDermott, “Many but not all deep neural network
+audio models capture brain responses and exhibit correspondence between model stages and
+brain regions,” PLOS Biology, vol. 21, no. 12, p. e3002366, Dec. 2023. [Online]. Available:
+https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.3002366
+L. Wehbe, A. Fyshe, and T. M. Mitchell, “Language Processing in the Brain:
+Mapping
+Neural Activity to Language Meaning,” in Human Language: From Genes and Brains to
+Behavior, W. Zuidema and P. Hagoort, Eds.
+The MIT Press, Oct. 2019. [Online]. Available:
+https://doi.org/10.7551/mitpress/10841.003.0029
+M. Schrimpf, I. A. Blank, G. Tuckute, C. Kauf, E. A. Hosseini, N. Kanwisher, J. B. Tenenbaum, and
+E. Fedorenko, “The neural architecture of language: Integrative modeling converges on predictive
+processing,” Proceedings of the National Academy of Sciences, vol. 118, no. 45, p. e2105646118,
+Nov. 2021. [Online]. Available: https://www.pnas.org/doi/10.1073/pnas.2105646118
+11
+
+
+C. Caucheteux, A. Gramfort, and J.-R. King, “Evidence of a predictive coding hierarchy in the
+human brain listening to speech,” Nature Human Behaviour, vol. 7, no. 3, pp. 430–441, Mar. 2023.
+[Online]. Available: https://www.nature.com/articles/s41562-022-01516-2
+Y. Lei, X. Ge, Y. Zhang, Y. Yang, and B. Ma, “Do Large Language Models Think like the Brain?
+Sentence-Level Evidences from Layer-Wise Embeddings and fMRI,” Proceedings of the AAAI
+Conference on Artificial Intelligence, vol. 40, no. 1, pp. 579–587, Mar. 2026. [Online]. Available:
+https://ojs.aaai.org/index.php/AAAI/article/view/37022
+B. AlKhamissi, G. Tuckute, Y. Tang, T. O. A. Binhuraib, A. Bosselut, and M. Schrimpf,
+“From Language to Cognition: How LLMs Outgrow the Human Language Network,” in
+Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing,
+C. Christodoulopoulos, T. Chakraborty, C. Rose, and V. Peng, Eds.
+Suzhou, China:
+Association for Computational Linguistics, Nov. 2025, pp. 24 321–24 339. [Online]. Available:
+https://aclanthology.org/2025.emnlp-main.1237/
+R. Antonello, A. Vaidya, and A. Huth, “Scaling laws for language encoding models in fMRI,” in
+Advances in Neural Information Processing Systems, vol. 36.
+Curran Associates, Inc., 2023, pp.
+21 895–21 907. [Online]. Available: https://proceedings.neurips.cc/paper_files/paper/2023/hash/
+4533e4a352440a32558c1c227602c323-Abstract-Conference.html
+A. Gokce and M. Schrimpf, “Scaling Laws for Task-Optimized Models of the Primate Visual Ventral
+Stream,” Jun. 2025. [Online]. Available: https://openreview.net/forum?id=WxY61MmHYo
+A. Hsu, A. Borst, and F. E. Theunissen, “Quantifying variability in neural responses and its application
+for the validation of model predictions,” Network: Computation in Neural Systems, vol. 15, no. 2,
+pp. 91–109, Jan. 2004. [Online]. Available: https://doi.org/10.1088/0954-898X_15_2_002
+M. Sahani and J. Linden, “How Linear are Auditory Cortical Responses?” in Advances in Neural
+Information Processing Systems, vol. 15.
+MIT Press, 2002. [Online]. Available: https://papers.
+nips.cc/paper_files/paper/2002/hash/7b4773c039d539af17c883eb9283dd14-Abstract.html
+O. Schoppe, N. S. Harper, B. D. B. Willmore, A. J. King, and J. W. H. Schnupp, “Measuring the
+Performance of Neural Models,” Frontiers in Computational Neuroscience, vol. 10, Feb. 2016.
+[Online]. Available: https://www.frontiersin.org/journals/computational-neuroscience/articles/10.
+3389/fncom.2016.00010/full
+A.
+Lage-Castellanos,
+G.
+Valente,
+E.
+Formisano,
+and
+F.
+De
+Martino,
+“Methods
+for
+computing the maximum performance of computational models of fMRI responses,” PLoS
+Computational Biology, vol. 15, no. 3, p. e1006397, Mar. 2019. [Online]. Available:
+https://pmc.ncbi.nlm.nih.gov/articles/PMC6426260/
+S. van Bree, M. Styrnal, and M. Hebart, “How Much Variance Does Your Model Explain? A
+Clarifying Note on the Use of Split-Half Reliability for Computing Noise Ceilings,” Dec. 2025.
+[Online]. Available: https://osf.io/gjk45_v1
+E. J. Allen, G. St-Yves, Y. Wu, J. L. Breedlove, J. S. Prince, L. T. Dowdle, M. Nau, B. Caron,
+F. Pestilli, I. Charest, J. B. Hutchinson, T. Naselaris, and K. Kay, “A massive 7T fMRI dataset to
+bridge cognitive neuroscience and artificial intelligence,” Nature Neuroscience, vol. 25, no. 1, pp.
+116–126, Jan. 2022. [Online]. Available: https://www.nature.com/articles/s41593-021-00962-x
+M. Freteault, M. Le Clei, L. Tetrel, L. Bellec, and N. Farrugia, “Alignment of auditory artificial
+networks with massive individual fMRI brain data leads to generalisable improvements in brain
+encoding and downstream tasks,” Imaging Neuroscience, vol. 3, p. imag_a_00525, Apr. 2025.
+[Online]. Available: https://doi.org/10.1162/imag_a_00525
+J. Chen, Y. Leong, C. Honey, C. Yong, K. Norman, and U. Hasson, “Shared memories reveal shared
+structure in neural activity across individuals,” Nature neuroscience, vol. 20, no. 1, pp. 115–125,
+Jan. 2017. [Online]. Available: https://pmc.ncbi.nlm.nih.gov/articles/PMC5191958/
+Y. Tang, A. Gokce, K. J. Al-Karkari, D. Yamins, and M. Schrimpf, “Diverse Perceptual
+Representations Across Visual Pathways Emerge from A Single Objective,” Oct. 2025,
+iSSN: 2692-8205 Pages:
+2025.07.22.664908 Section:
+New Results. [Online]. Available:
+https://www.biorxiv.org/content/10.1101/2025.07.22.664908v3
+12
+
+
+G. Tuckute, A. Sathe, S. Srikant, M. Taliaferro, M. Wang, M. Schrimpf, K. Kay, and
+E. Fedorenko, “Driving and suppressing the human language network using large language
+models,” Nature Human Behaviour, vol. 8, no. 3, pp. 544–561, Mar. 2024. [Online]. Available:
+https://www.nature.com/articles/s41562-023-01783-7
+J. P. Cunningham and B. M. Yu, “Dimensionality reduction for large-scale neural recordings,”
+Nature Neuroscience, vol. 17, no. 11, pp. 1500–1509, Nov. 2014. [Online]. Available:
+https://www.nature.com/articles/nn.3776
+P. Gao, E. Trautmann, B. Yu, G. Santhanam, S. Ryu, K. Shenoy, and S. Ganguli, “A theory of
+multineuronal dimensionality, dynamics and measurement,” Nov. 2017, pages: 214262 Section:
+New Results. [Online]. Available: https://www.biorxiv.org/content/10.1101/214262v2
+U. Hasson, Y. Nir, I. Levy, G. Fuhrmann, and R. Malach, “Intersubject Synchronization of Cortical
+Activity During Natural Vision,” Science, vol. 303, no. 5664, pp. 1634–1640, Mar. 2004. [Online].
+Available: https://www.science.org/doi/10.1126/science.1089506
+E. Simony, C. J. Honey, J. Chen, O. Lositsky, Y. Yeshurun, A. Wiesel, and U. Hasson,
+“Dynamic reconfiguration of the default mode network during narrative comprehension,”
+Nature Communications,
+vol. 7,
+no. 1,
+p. 12141,
+Jul. 2016. [Online]. Available:
+https://www.nature.com/articles/ncomms12141
+P.-H. C. Chen, J. Chen, Y. Yeshurun, U. Hasson, J. Haxby, and P. J. Ramadge, “A
+Reduced-Dimension fMRI Shared Response Model,” in Advances in Neural Information
+Processing Systems, vol. 28.
+Curran Associates, Inc., 2015. [Online]. Available:
+https:
+//proceedings.neurips.cc/paper/2015/hash/b3967a0e938dc2a6340e258630febd5a-Abstract.html
+J. V. Haxby, J. S. Guntupalli, S. A. Nastase, and M. Feilong, “Hyperalignment: Modeling shared
+information encoded in idiosyncratic cortical topographies,” eLife, vol. 9, p. e56601, Jun. 2020.
+[Online]. Available: https://doi.org/10.7554/eLife.56601
+N. Kriegeskorte, M. Mur, and P. Bandettini, “Representational Similarity Analysis – Connecting the
+Branches of Systems Neuroscience,” Frontiers in Systems Neuroscience, vol. 2, p. 4, Nov. 2008.
+[Online]. Available: https://pmc.ncbi.nlm.nih.gov/articles/PMC2605405/
+K. L. Aw, S. Montariol, B. AlKhamissi, M. Schrimpf, and A. Bosselut, “Instruction-tuning Aligns
+LLMs to the Human Brain,” First Conference on Language Modeling, Aug. 2024. [Online].
+Available: https://openreview.net/forum?id=nXNN0x4wbl#discussion
+M. N. Hebart, O. Contier, L. Teichmann, A. H. Rockter, C. Y. Zheng, A. Kidder, A. Corriveau,
+M. Vaziri-Pashkam, and C. I. Baker, “THINGS-data, a multimodal collection of large-scale
+datasets for investigating object representations in human brain and behavior,” eLife, Feb. 2023.
+[Online]. Available: https://elifesciences.org/articles/82580
+M. N. Hebart, A. H. Dickter, A. Kidder, W. Y. Kwok, A. Corriveau, C. V. Wicklin, and C. I.
+Baker, “THINGS: A database of 1,854 object concepts and more than 26,000 naturalistic
+object images,” PLOS ONE, vol. 14, no. 10, p. e0223792, Oct. 2019. [Online]. Available:
+https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0223792
+A. T. Gifford, K. Dwivedi, G. Roig, and R. M. Cichy, “A large and rich EEG dataset for modeling
+human visual object recognition,” NeuroImage, vol. 264, p. 119754, Dec. 2022. [Online].
+Available: https://www.sciencedirect.com/science/article/pii/S1053811922008758
+O. Esteban, C. J. Markiewicz, R. W. Blair, C. A. Moodie, A. I. Isik, A. Erramuzpe, J. D.
+Kent, M. Goncalves, E. DuPre, M. Snyder, H. Oya, S. S. Ghosh, J. Wright, J. Durnez,
+R. A. Poldrack, and K. J. Gorgolewski, “fMRIPrep: a robust preprocessing pipeline for
+functional MRI,” Nature Methods, vol. 16, no. 1, pp. 111–116, Jan. 2019. [Online]. Available:
+https://www.nature.com/articles/s41592-018-0235-4
+E. B. Erhardt, E. A. Allen, Y. Wei, T. Eichele, and V. D. Calhoun, “SimTB, a simulation toolbox
+for fMRI data under a model of spatiotemporal separability,” NeuroImage, vol. 59, no. 4, pp.
+4160–4167, Feb. 2012. [Online]. Available: https://pmc.ncbi.nlm.nih.gov/articles/PMC3690331/
+13
+
+
+K. Garcia, E. McMahon, C. Conwell, M. Bonner, and L. Isik, “Modeling dynamic social vision high-
+lights gaps between deep learning and humans,” International Conference on Learning Represen-
+tations, vol. 2025, pp. 71 337–71 362, May 2025. [Online]. Available: https://proceedings.iclr.cc/
+paper_files/paper/2025/hash/b1bdb0f22c9748203c62f29aa297ac57-Abstract-Conference.html
+A. LeBel, L. Wagner, S. Jain, A. Adhikari-Desai, B. Gupta, A. Morgenthal, J. Tang,
+L. Xu, and A. G. Huth, “A natural language fMRI dataset for voxelwise encoding
+models,”
+Scientific Data,
+vol. 10,
+no. 1,
+p. 555,
+Aug. 2023. [Online]. Available:
+https://www.nature.com/articles/s41597-023-02437-z
+O. Moussa, D. Klakow, and M. Toneva, “Improving Semantic Understanding in Speech Language
+Models via Brain-tuning,” International Conference on Learning Representations, vol. 2025, pp.
+59 823–59 849, May 2025. [Online]. Available: https://proceedings.iclr.cc/paper_files/paper/2025/
+hash/95b7a93e60fdfd10cc202f44fd6adf5f-Abstract-Conference.html
+M. Khosla and L. Wehbe, “Higher visual areas act like domain-general filters with strong selectivity
+and functional specialization,” Nature Communications, vol. 17, no. 1, p. 7484, Jun. 2026.
+[Online]. Available: https://www.nature.com/articles/s41467-026-73938-9
+M. Honarmand, A. Sharma, B. AlKhamissi, J. Mehrer, and M. Schrimpf, “Inducing Dyslexia in
+Vision Language Models,” International Conference on Learning Representations, vol. 2026, pp.
+45 253–45 273, Apr. 2026. [Online]. Available: https://proceedings.iclr.cc/paper_files/paper/2026/
+hash/4b03821747e89ce803b2dac590f6a39b-Abstract-Conference.html
+M. Rahimi, Y. Yaghoobzadeh, and M. R. Daliri, “Explanations of Large Language Models Explain
+Language Representations in the Brain,” Apr. 2025, arXiv:2502.14671 [cs]. [Online]. Available:
+http://arxiv.org/abs/2502.14671
+S. Kumar, T. R. Sumers, T. Yamakoshi, A. Goldstein, U. Hasson, K. A. Norman, T. L. Griffiths, R. D.
+Hawkins, and S. A. Nastase, “Shared functional specialization in transformer-based language
+models and the human brain,” Nature Communications, vol. 15, no. 1, p. 5523, Jun. 2024. [Online].
+Available: https://www.nature.com/articles/s41467-024-49173-5
+G. Merlin and M. Toneva, “Language models and brains align due to more than next-word prediction
+and word-level information,” in Proceedings of the 2024 Conference on Empirical Methods
+in Natural Language Processing, Y. Al-Onaizan, M. Bansal, and Y.-N. Chen, Eds.
+Miami,
+Florida, USA: Association for Computational Linguistics, Nov. 2024, pp. 18 431–18 454. [Online].
+Available: https://aclanthology.org/2024.emnlp-main.1024/
+C. Kauf, G. Tuckute, R. Levy, J. Andreas, and E. Fedorenko, “Lexical-Semantic Content, Not
+Syntactic Structure, Is the Main Contributor to ANN-Brain Similarity of fMRI Responses in the
+Language Network,” Neurobiology of Language, vol. 5, no. 1, pp. 7–42, Apr. 2024. [Online].
+Available: https://doi.org/10.1162/nol_a_00116
+E. A. Hosseini, M. Schrimpf, Y. Zhang, S. Bowman, N. Zaslavsky, and E. Fedorenko, “Artificial
+Neural Network Language Models Predict Human Brain Responses to Language Even After
+a Developmentally Realistic Amount of Training,” Neurobiology of Language, vol. 5, no. 1,
+pp. 43–63, Apr. 2024. [Online]. Available: https://direct.mit.edu/nol/article/5/1/43/119156/
+Artificial-Neural-Network-Language-Models-Predict
+Y.-C. Lin, H. Zhu, and W. Schuler, “Vectors from Larger Language Models Predict Human Reading
+Time and fMRI Data More Poorly when Dimensionality Expansion is Controlled,” May 2025,
+arXiv:2505.12196 [cs]. [Online]. Available: http://arxiv.org/abs/2505.12196
+K. L. Aw and M. Toneva, “Training language models to summarize narratives improves brain
+alignment,” The Eleventh International Conference on Learning Representations, Sep. 2022.
+[Online]. Available: https://openreview.net/forum?id=KzkLAE49H9b
+S. R. Oota, E. Çelik, F. Deniz, and M. Toneva, “Speech language models lack important
+brain-relevant semantics,” in Proceedings of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), L.-W. Ku, A. Martins, and V. Srikumar,
+Eds.
+Bangkok, Thailand: Association for Computational Linguistics, Aug. 2024, pp. 8503–8528.
+[Online]. Available: https://aclanthology.org/2024.acl-long.462/
+14
+
+
+B. AlKhamissi, G. Tuckute, A. Bosselut, and M. Schrimpf, “Brain-Like Language Processing via a
+Shallow Untrained Multihead Attention Network,” Jun. 2024, arXiv:2406.15109 [cs]. [Online].
+Available: http://arxiv.org/abs/2406.15109
+C. Gao, Z. Ma, J. Chen, P. Li, S. Huang, and J. Li, “Increasing alignment of large language models
+with language processing in the human brain,” Nature Computational Science, vol. 5, no. 11, pp.
+1080–1090, Nov. 2025. [Online]. Available: https://www.nature.com/articles/s43588-025-00863-0
+15
+
+
+A
+Noise ceiling methods used in the literature
+Table 3: Summary of noise ceiling methods used in the neuroimaging literature, grouped by method
+type. For each paper, we report the stimulus modality, whether a General Linear Model (GLM)
+was used to extract per-voxel beta values, whether the dataset included multiple repetitions of the
+same stimulus within participants, and whether the model was fit to predict a participant average (as
+opposed to individual participants separately).
+Noise
+ceiling
+method
+Papers
+Modality
+GLM
+Repetitions
+Predict aver-
+age
+SHSB
+Tang et al. (2025)
+Video
+No
+Yes and No
+Yes
+Garcia et al. (2025)
+Video
+Yes
+Yes
+No
+Tuckute et al. (2023)
+Audio
+Yes and No
+Yes
+No
+LeBel et al. (2023)
+Language
+Yes
+Yes
+No
+Moussa et al. (2025)
+Language
+No
+Yes
+No
+ATV
+Allen et al. (2022) (NSD
+dataset)
+Image
+Yes
+Yes
+No
+Khosla and Wehbe (2026)
+(NSD dataset)
+Image
+Yes
+Yes
+No
+Hebart et al. (2023)
+Image
+Yes
+Yes
+No
+Tuckute et al. (2024)
+Language
+Yes
+No
+Yes
+Antonello et al. (2023)
+Language
+No
+Yes
+No
+LOOC
+Honarmand et al. (2026)
+Language
+No
+No
+No
+TTMC
+Rahimi et al. (2025)
+Language
+No
+No
+No
+Kumar et al. (2024)
+Audio
+No
+No
+No
+LOOP
+Schrimpf et al. (2021)
+Language
+No
+Yes
+No
+Merlin and Toneva (2024)
+Language
+No
+Yes
+No
+Kauf et al. (2024)
+Language
+Yes
+Yes
+No
+Hosseini et al. (2024)
+Language
+No
+Yes
+No
+Lin et al. (2025)
+Language
+No
+Yes
+No
+Aw and Toneva (2022)
+Language
+No
+No
+No
+Aw et al. (2024)
+Language
+No
+Yes and No
+No
+Oota et al. (2024)
+Language
+No
+No
+No
+AlKhamissi et al. (2024)
+Language
+No
+Yes and No
+Yes and No
+Gao et al. (2025)
+Language
+No
+No
+No
+B
+Mathematical derivations
+B.1
+Statement on AI use
+The proofs of Lemma 2, Theorem 1, Corollary 1, Lemma 3, Proposition 2, and Proposition 3 were
+developed with AI assistance. An LLM (Claude Opus 5 and 5.5) was used to brainstorm proof
+skeletons and draft the proofs in an iterative process with the authors. The authors verified every step
+of these proofs, checking each argument and redoing all computations by hand. Additionally, the
+authors detailed, clarified or simplified the arguments where needed. All other results were derived
+independently by the authors. For these, the LLM was used for writing assistance and to check the
+derivations. The authors take full responsibility for the correctness of all statements and proofs.
+B.2
+Large T Convergence Rate
+In this section, we fix one recording unit and omit the index i for more readability. For each trial
+ℓ, we define the corresponding brain recording as a stochastic process {v(ℓ)
+t }t>0. Each trial carries
+attributes θ(ℓ) (e.g. subject identity, experimental conditions). All results are stated conditionally on
+the attributes θ =
+ θ(1), ..., θ(n)
+, i.e. all expectations E [·], variances Var (·) and covariances Cov (·)
+are implicitly conditional on θ.
+16
+
+
+Definition 1 (signal and noise). The noise-free signal and the noise of trial ℓare defined as
+v∗(ℓ)
+t
+:= E
+h
+v(ℓ)
+t
+i
+,
+η(ℓ)
+t
+:= v(ℓ)
+t
+−v∗(ℓ)
+t
+,
+(9)
+so that E[η(ℓ)
+t ] = 0 by construction. The signal v∗(ℓ)
+t
+is deterministic (given θ) and all randomness
+sits in the noise. We write
+γℓ(t, s) := Cov
+ η(ℓ)
+t , η(ℓ)
+s
+
+(10)
+for the autocovariance of the noise of trial ℓ, and
+σ2
+ℓ:= 1
+T
+T
+X
+t=1
+Var
+ η(ℓ)
+t
+
+= 1
+T
+T
+X
+t=1
+γℓ(t, t)
+(11)
+for the noise variance of trial ℓ, averaged over time.
+Definition 2 (time averages). For finite sequences x = {xt}t=1,...,T , y = {yt}t=1,...,T we write
+⟨x⟩:= 1
+T
+T
+X
+t=1
+xt,
+d
+Covt (x, y) := ⟨xy⟩−⟨x⟩⟨y⟩,
+(12)
+d
+Vart (x) := d
+Covt (x, x) ,
+[
+Corrt (x, y) :=
+d
+Covt (x, y)
+q
+d
+Vart (x) d
+Vart (y)
+,
+(13)
+where xy is the elementwise product.
+Definition 3 (averages over subsets of trials). For a non-empty subset of trials A ⊆[n] we write
+vA :=
+1
+|A|
+X
+ℓ∈A
+v(ℓ),
+v∗A :=
+1
+|A|
+X
+ℓ∈A
+v∗(ℓ),
+ηA :=
+1
+|A|
+X
+ℓ∈A
+η(ℓ)
+(14)
+so that vA = v∗A + ηA. Additionally, for two subsets A, B ⊆[n] we define their shared noise as
+s (A, B) :=
+1
+|A||B|
+X
+ℓ∈A∩B
+σ2
+ℓ.
+(15)
+We now list all assumptions needed for the derivations of our results below.
+Assumption 1 (independent trials). The noise processes η(1), ..., η(n) are mutually independent
+(conditionally on θ).
+Assumption 2 (bounded signals). There exists a constant M < ∞such that supℓ∈[n]supt>0
+v∗(ℓ)
+t
+ <
+M.
+Assumption 3 (short-range temporal correlations). There exists a constant C < ∞such that
+supℓ∈[n]supt>0
+P∞
+s=1 |γℓ(t, s)| < C.
+Assumption
+4
+(short-range
+correlation
+of
+the
+squared
+noise).
+For
+every
+trial
+ℓ,
+E
+
+η(ℓ)
+t
+4
+<
+∞for all t,
+and there exists a constant K4
+<
+∞such that
+supℓ∈[n]supt>0
+P∞
+s=1
+Cov
+
+η(ℓ)
+t
+2
+,
+
+η(ℓ)
+s
+2 < K4.
+Error terms.
+Throughout, εT denotes a random error term whose bias and mean squared error
+satisfy |E [εT ]| ≤c/T and E
+
+ε2
+T
+
+≤c/T, and εmax
+T
+a random error term satisfying |E [εmax
+T
+]| ≤
+(c/T)1/4 and E
+h
+(εmax
+T
+)2i
+≤(c/T)1/2, for a constant c that does not depend on T, nor n. Each
+result specifies the quantities on which c may depend.
+Lemma 1 (noise statistics). Let A, B ⊆[n] be non-empty. Under Assumptions 1–4,
+(a) (time average of the noise) E
+
+⟨ηA⟩
+
+= 0 and Var
+ ⟨ηA⟩
+
+≤
+C
+|A|T
+(b) (signal-noise covariance) E
+h
+d
+Covt
+ v∗A, ηBi
+= 0 and Var
+
+d
+Covt
+ v∗A, ηB
+≤4M2C
+|B|T
+17
+
+
+(c) (noise-noise covariance) Write d
+Covt
+ ηA, ηB
+= s(A, B) + YAB + WAB with
+YAB := ⟨ηAηB⟩−s(A, B),
+WAB := −⟨ηA⟩⟨ηB⟩.
+(16)
+Then E [YAB] = 0, E
+
+Y 2
+AB
+
+≤C2+K4
+T
+, and E [|WAB|] ≤C
+T .
+Proof. We first compute two quantities that will be useful throughout the proof. By Assumption 1,
+noise from different trials is uncorrelated, so for any A,
+Cov
+ ηA
+t , ηA
+s
+
+=
+1
+|A|2
+X
+ℓ,ℓ′∈A
+Cov
+ η(ℓ)
+t , η(ℓ′)
+s
+
+=
+1
+|A|2
+X
+ℓ∈A
+γℓ(t, s),
+(17)
+and therefore, by Assumption 3, for every t,
+T
+X
+s=1
+Cov(ηA
+t , ηA
+s )
+ ≤
+1
+|A|2
+X
+ℓ∈A
+∞
+X
+s=1
+|γℓ(t, s)| ≤C
+|A|.
+(18)
+(a) Linearity of expectation implies E
+
+⟨ηA⟩
+
+= 0. Moreover,
+Var
+ ⟨ηA⟩
+
+= 1
+T 2
+T
+X
+t=1
+T
+X
+s=1
+Cov(ηA
+t , ηA
+s ) ≤1
+T 2
+T
+X
+t=1
+C
+|A| =
+C
+|A| T .
+(19)
+(b) Set ct := v∗A
+t
+−⟨v∗A⟩. By linearity of the time average,
+d
+Covt(v∗A, ηB) = ⟨v∗AηB⟩−⟨v∗A⟩⟨ηB⟩= 1
+T
+T
+X
+t=1
+ v∗A
+t
+−⟨v∗A⟩
+
+ηB
+t = 1
+T
+T
+X
+t=1
+ct ηB
+t ,
+(20)
+which has mean zero because ct is deterministic. By Assumption 2, |v∗A
+t | ≤M and
+|⟨v∗A⟩| ≤M, hence |ct| ≤2M. Using (18),
+Var
+ 1
+T
+X
+t
+ctηB
+t
+
+= 1
+T 2
+X
+t,s
+ctcsCov(ηB
+t , ηB
+s ) ≤4M 2
+T 2
+T
+X
+t=1
+T
+X
+s=1
+Cov(ηB
+t , ηB
+s )
+ ≤4M 2C
+|B| T .
+(21)
+(c) We expand the product of averages into products of single trials,
+⟨ηAηB⟩=
+1
+|A| |B|
+X
+ℓ∈A
+X
+ℓ′∈B
+⟨η(ℓ)η(ℓ′)⟩=
+1
+|A| |B|
+X
+ℓ∈A
+X
+ℓ′∈B
+ 
+1
+T
+T
+X
+t=1
+η(ℓ)
+t η(ℓ′)
+t
+!
+.
+(22)
+For ℓ̸ = ℓ′, independence and zero mean give E
+h
+⟨η(ℓ)η(ℓ′)⟩
+i
+= 0.
+For ℓ= ℓ′,
+E
+
+⟨η(ℓ)η(ℓ)⟩
+
+=
+1
+T
+P
+t γℓ(t, t) = σ2
+ℓ.
+Hence E
+
+⟨ηAηB⟩
+
+=
+1
+|A||B|
+P
+ℓ∈A∩B σ2
+ℓ=
+s(A, B), which gives E[YAB] = 0.
+Still for ℓ̸ = ℓ′, independence of the two trials gives E[η(ℓ)
+t η(ℓ′)
+t
+η(ℓ)
+s η(ℓ′)
+s
+] = γℓ(t, s)γℓ′(t, s).
+Note that |γℓ(t, s)| ≤
+p
+γℓ(t, t)γℓ(s, s) ≤C by the Cauchy-Schwarz inequality, since
+γℓ(t, t) ≤P
+s |γℓ(t, s)| ≤C. Therefore
+Var
+
+⟨η(ℓ)η(ℓ′)⟩
+
+= 1
+T 2
+X
+t,s
+γℓ(t, s)γℓ′(t, s) ≤1
+T 2
+T
+X
+t=1
+C
+∞
+X
+s=1
+|γℓ(t, s)| ≤C2
+T .
+(23)
+For ℓ= ℓ′, Assumption 4 gives
+Var
+
+⟨η(ℓ)η(ℓ)⟩
+
+= 1
+T 2
+X
+t,s
+Cov
+
+η(ℓ)
+t
+2
+,
+
+η(ℓ)
+s
+2
+≤K4
+T .
+(24)
+18
+
+
+Using those results, and since C2, K4 ≤C2 + K4, we can compute
+Var (YAB) = E
+
+Y 2
+AB
+
+= E
+
+
+ 
+1
+|A||B|
+X
+ℓ∈A
+X
+ℓ′∈B
+
+⟨η(ℓ)η(ℓ′)⟩−E
+h
+⟨η(ℓ)η(ℓ′)⟩
+i!2
+
+≤
+ 
+1
+|A||B|
+X
+ℓ∈A
+X
+ℓ′∈B
+r
+E
+h ⟨η(ℓ)η(ℓ′)⟩−E
+
+⟨η(ℓ)η(ℓ′)⟩
+2i!2
+=
+ 
+1
+|A||B|
+X
+ℓ∈A
+X
+ℓ′∈B
+q
+Var
+ ⟨η(ℓ)η(ℓ′)⟩
+
+!2
+≤C2 + K4
+T
+,
+(25)
+where the first inequality used Minkowski’s inequality.
+Finally, using Cauchy-Schwarz, the fact that ⟨ηA⟩and ⟨ηB⟩have mean zero, and (a), we
+can write
+E [|WAB|] = E
+⟨ηA⟩⟨ηB⟩
+
+≤
+q
+E [⟨ηA⟩2] E [⟨ηB⟩2] =
+q
+Var (⟨ηA⟩) Var (⟨ηB⟩) ≤C
+T .
+(26)
+Definition 4 (neighborhoods). For z ∈Rd we write |z| for the Euclidean norm. For a set K ⊂Rd
+and δ > 0, we write Kδ :=
+
+x ∈Rd : |x −z| ≤δ for some z ∈K
+	
+for the set of points at distance
+at most δ from K.
+Lemma 2 (delta method). Let {ˆZT }T >0 be random vectors and {zT }T >0 deterministic vectors in
+Rd such that
+ˆZT −zT = YT + WT ,
+E [YT ] = 0,
+E
+
+|YT |2
+≤c1
+T ,
+E [|WT |] ≤c2
+T ,
+(27)
+for some constants c1, c2. Let K be a compact set such that zT ∈K for all T, let δ > 0, and let
+F : Rd →R be twice continuously differentiable on an open set containing Kδ. Since Kδ is compact,
+L1 := supx∈Kδ|∇F(x)| < ∞,
+L2 := supx∈Kδ ||HF (x)||op < ∞,
+(28)
+where HF is the Hessian matrix of F. Assume further that there exists a constant U such that
+|F(ˆZT )| ≤U almost surely and |F(zT )| ≤U. Then
+(a) (bias)
+E
+h
+F(ˆZT )
+i
+−F(zT )
+ ≤c
+T ,
+(b) (mean squared error) E
+
+F(ˆZT ) −F(zT )
+2
+≤c
+T ,
+where c only depends on c1, c2, δ, U, L1, and L2.
+Proof. We drop the index T for readability and write D := ˆZ −z = Y + W.
+We first define the event on which ˆZ is close to z, G := {|Y| ≤δ/2} ∩{|W| ≤δ/2}. Note that
+whenever G is true,
+ˆZ −z
+ ≤δ. By Markov’s inequality,
+P (Gc) ≤P
+
+|Y| > δ
+2
+
++ P
+
+|W| > δ
+2
+
+= P
+
+|Y|2 > δ2
+4
+
++ P
+
+|W| > δ
+2
+
+≤4c1
+δ2T + 2c2
+δT =: c3
+T .
+(29)
+Using that G implies that the line segment between ˆZ and z lies in the ball of radius δ around z ∈K,
+and hence in Kδ, the mean value theorem and Taylor’s theorem then give, on G,
+F(ˆZ) −F(z)
+ ≤L1|D|,
+F(ˆZ) −F(z) = ∇F(z) · D + R,
+|R| ≤L2
+2 |D|2.
+(30)
+19
+
+
+(a) Using (30), we split the bias into four terms,
+E
+h
+F(ˆZ)
+i
+−F(z) = E
+h
+F(ˆZ) −F(z)
+
+(1G + 1Gc)
+i
+= E [(∇F(z) · D + R) 1G] + E
+h
+F(ˆZ) −F(z)
+
+1Gc
+i
+= E [(∇F(z) · Y) 1G]
+|
+{z
+}
+I1
++ E [(∇F(z) · W) 1G]
+|
+{z
+}
+I2
++ E [R 1G]
+|
+{z
+}
+I3
++ E
+h
+F(ˆZ) −F(z)
+
+1Gc
+i
+|
+{z
+}
+I4
+.
+(31)
+Since E [Y] = 0, we have
+I1 = E [(∇F(z) · Y)] −E [(∇F(z) · Y) 1Gc] = −E [(∇F(z) · Y) 1Gc] ,
+(32)
+so by Cauchy-Schwarz and (29),
+|I1| ≤E [|∇F(z)| |Y| 1Gc] ≤L1E [|Y| 1Gc] ≤L1
+p
+E [|Y|2]
+p
+P (Gc) ≤L1√c1c3
+T
+.
+(33)
+Next, |I2| ≤L1E [|W|] ≤L1c2/T. On G, |D|2 ≤2|Y|2 + 2|W|2 ≤2|Y|2 + δ|W|, so
+by (30)
+|I3| ≤L2
+2 E
+
+2|Y|2 + δ|W|
+
+≤L2 (c1 + δc2/2)
+T
+.
+(34)
+Finally, since |F(ˆZ)| ≤U a.s. and |F(z)| ≤U, |I4| ≤2U P (Gc) ≤2Uc3/T. Summing
+the four bounds,
+E
+h
+F(ˆZ)
+i
+−F(z)
+ ≤L1√c1c3 + L1c2 + L2 (c1 + δc2/2) + 2Uc3
+T
+.
+(35)
+(b) We split the mean squared error on G and Gc. On G, (30) and |D|2 ≤2|Y|2 + δ|W| give
+
+F(ˆZ) −F(z)
+2
+≤L2
+1
+ 2|Y|2 + δ|W|
+
+. On Gc,
+
+F(ˆZ) −F(z)
+2
+≤4U 2. Hence, using
+(29),
+E
+
+F(ˆZ) −F(z)
+2
+≤L2
+1
+ 2E
+
+|Y|2
++ δ E [|W|]
+
++ 4U 2 P (Gc)
+≤L2
+1 (2c1 + δc2) + 4U 2c3
+T
+.
+(36)
+Definition 5 (population counterparts). For each non-empty subset A ⊆[n], let xA denote either the
+recorded average vA or its noise-free counterpart v∗A. We define the population counterparts of the
+time statistics of xA as
+Cov
+ xA, xB
+:= d
+Covt
+ v∗A, v∗B
++
+s(A, B)
+if xA = vA and xB = vB,
+0
+otherwise,
+(37)
+⟨xA⟩:= ⟨v∗A⟩,
+(38)
+and Var
+ xA
+:= Cov
+ xA, xA
+. These quantities are deterministic.
+Theorem 1 (general limit theorem). Let ˆZT ∈Rd collect finitely many statistics, each of which is
+either of the form d
+Covt
+ xA, xB
+or ⟨xA⟩, or the average 1
+m
+Pm
+i=1 Si of an arbitrary number m of
+statistics S1, ..., Sm of these forms. Let zT collect their population counterparts (37)-(38), where the
+population counterpart of an average is the average of the population counterparts. Let K, δ, F and
+U satisfy the conditions of Lemma 2. Under Assumptions 1–4,
+F(ˆZT ) = F(zT ) + εT ,
+(39)
+where the constant c of the error term only depends on M, C, K4, d, δ, U, L1 and L2, and not on n
+nor on the number m of averaged statistics.
+20
+
+
+Proof. By Lemma 2, it is sufficient to decompose ˆZT −zT = YT + WT with E [YT ] = 0,
+E
+
+|YT |2
+≤c1/T and E [|WT |] ≤c2/T. Since E
+
+|YT |2
+= Pd
+j=1 E
+
+Y 2
+j
+
+and E [|WT |] ≤
+Pd
+j=1 E [|Wj|], it is sufficient to do this for each entry j separately. Using vA = v∗A + ηA and the
+bilinearity of d
+Covt, there are five cases.
+(1) Time average ⟨xA⟩. If xA = v∗A the difference with the population counterpart is 0.
+If xA = vA the difference is ⟨ηA⟩, and we take Yj = ⟨ηA⟩, Wj = 0. By Lemma 1(a),
+E [Yj] = 0 and E
+
+Y 2
+j
+
+≤C/T.
+(2) Noise-free covariance d
+Covt
+ v∗A, v∗B
+. The difference is 0.
+(3) Mixed covariance d
+Covt
+ v∗A, vB
+(or symmetrically). The difference is d
+Covt
+ v∗A, ηB
+,
+and we take it as Yj, with Wj = 0. By Lemma 1(b), E [Yj] = 0 and E
+
+Y 2
+j
+
+≤4M 2C/T.
+(4) Recorded covariance d
+Covt
+ vA, vB
+. The difference is
+d
+Covt
+ v∗A, ηB
++ d
+Covt
+ ηA, v∗B
++ YAB + WAB,
+(40)
+with YAB and WAB defined in Lemma 1(c). We take Yj to be the sum of the first three
+terms and Wj = WAB. By Lemma 1(b)-(c), E [Yj] = 0, and by Minkowski’s inequality
+q
+E
+
+Y 2
+j
+
+≤
+r
+E
+h
+d
+Covt (v∗A, ηB)2i
++
+r
+E
+h
+d
+Covt (ηA, v∗B)2i
++
+q
+E [Y 2
+AB]
+≤2
+r
+4M 2C
+T
++
+r
+C2 + K4
+T
+= 4M
+√
+C + √C2 + K4
+√
+T
+,
+(41)
+while E [|Wj|] ≤C/T.
+(5) Average 1
+m
+Pm
+i=1 Si of statistics of the forms (1)-(4). Each difference between Si and its
+population counterpart decomposes as Y (i) + W (i) as above. We take Yj :=
+1
+m
+P
+i Y (i)
+and Wj := 1
+m
+P
+i W (i). Then E [Yj] = 0, and by Minkowski’s inequality and the triangle
+inequality,
+q
+E
+
+Y 2
+j
+
+≤1
+m
+m
+X
+i=1
+r
+E
+h Y (i)2i
+,
+E [|Wj|] ≤1
+m
+m
+X
+i=1
+E
+hW (i)
+i
+,
+(42)
+so that the bounds of cases (1)-(4) also hold for Yj and Wj, independently of m.
+Hence the conditions of Lemma 2 hold with c1 = d
+
+4M
+√
+C +
+√
+C2 + K4
+2
++ C
+
+and c2 = dC,
+which do not depend on n, and Lemma 2 gives the result.
+Corollary 1 (correlation of trial averages). Let A, B ⊆[n] be non-empty and assume that there
+exists a constant a0 > 0 such that
+d
+Vart
+ v∗A
+≥a0,
+d
+Vart
+ v∗B
+≥a0
+for all T.
+(43)
+Under Assumptions 1–4,
+[
+Corrt
+ vA, vB
+=
+d
+Covt
+ v∗A, v∗B
++ s(A, B)
+r
+d
+Vart (v∗A) + s(A, A)
+ 
+d
+Vart (v∗B) + s(B, B)
+ + εT ,
+(44)
+[
+Corrt
+ v∗A, vB
+=
+d
+Covt
+ v∗A, v∗B
+r
+d
+Vart (v∗A)
+
+d
+Vart (v∗B) + s(B, B)
+ + εT ,
+(45)
+where in both cases the constant c of the error term only depends on M, C, K4 and a0.
+21
+
+
+Proof. We prove (44); the proof of (45) is identical with s(A, B) and s(A, A) set to zero. We apply
+Theorem 1 with d = 3,
+ˆZT =
+
+d
+Covt
+ vA, vB
+, d
+Vart
+ vA
+, d
+Vart
+ vB
+,
+(46)
+F(u1, u2, u3) :=
+(
+u1
+√u2u3
+if u2 > 0 and u3 > 0,
+0
+otherwise,
+(47)
+so that F(ˆZT ) = [
+Corrt
+ vA, vB
+(with the convention that the correlation is 0 if one of the variances
+vanishes). The population counterpart is
+zT =
+
+d
+Covt
+ v∗A, v∗B
++ s(A, B),
+d
+Vart
+ v∗A
++ s(A, A), d
+Vart
+ v∗B
++ s(B, B)
+
+,
+(48)
+and F(zT ) is the leading term of (44). We check the conditions of Lemma 2:
+(a) Compact set By Assumption 2, d
+Vart
+ v∗A
+= ⟨
+ v∗A2⟩−⟨v∗A⟩2 ≤⟨
+ v∗A2⟩≤M 2, and
+similarly for B, so that by Cauchy-Schwarz
+d
+Covt
+ v∗A, v∗B ≤M 2. Moreover, σ2
+ℓ≤C
+(it is an average of the γℓ(t, t) ≤C), hence 0 ≤s(A, B) ≤|A∩B|
+|A||B| C ≤C. Together with
+(43), zT lies in the compact set
+K :=
+
+−M 2 −C, M 2 + C
+
+×
+
+a0, M 2 + C
+
+×
+
+a0, M 2 + C
+
+.
+(49)
+(b) Smoothness We take δ
+:=
+a0/2.
+Every point (u1, u2, u3) of Kδ satisfies
+u2
+≥
+a0/2 and u3
+≥
+a0/2, and F is infinitely differentiable on the open set
+{(u1, u2, u3) : u2 > a0/4, u3 > a0/4}, which contains Kδ.
+(c) Boundedness |F(ˆZT )| ≤1 since it is a Pearson correlation. For the population counterpart,
+let τ be uniformly distributed on [T] and let ξ1, . . . , ξn be independent, centered random
+variables with Var(ξℓ) = σ2
+ℓ, independent of τ. With ξA :=
+1
+|A|
+P
+ℓ∈A ξℓ(similarly for ξB),
+set X := v∗A
+τ
++ ξA and Y := v∗B
+τ
++ ξB. Then F(zT ) = Corr(X, Y ), so |F(zT )| ≤1.
+All conditions of Lemma 2 hold, and Theorem 1 gives the result.
+Lemma 3 (thresholded functions). Let XT = xT + εT with xT deterministic and εT with E
+
+ε2
+T
+
+≤
+c/T. Then
+p
+max (0, XT ) =
+p
+max (0, xT ) + εmax
+T
+,
+(50)
+where the constant of εmax
+T
+is the constant c of the assumption.
+Proof. Let f(x) :=
+p
+max(0, x), we first prove that |f(x) −f(y)| ≤
+p
+|x −y|. If x, y ≤0,
+the difference is 0; if y ≤0 < x, |f(x) −f(y)| = f(x) = √x ≤√x −y (and symmetrically if
+x ≤0 < y); if x, y > 0, |f(x) −f(y)| = |√x−√y| =
+q
+(√x −√y)2 ≤
+p
+x + y −2min(x, y) =
+p
+|x −y|. This gives
+|εmax
+T
+| = |f(XT ) −f(xT )| ≤
+p
+|εT |.
+(51)
+Hence (εmax
+T
+)2 ≤|εT |, so that E[(εmax
+T
+)2] ≤E[|εT |] ≤
+p
+E[ε2
+T ] ≤(c/T)1/2. Furthermore, by
+Jensen’s inequality
+|E [εmax
+T
+]| ≤E [|εmax
+T
+|] ≤E
+hp
+|εT |
+i
+≤
+p
+E [|εT |] ≤
+ E
+
+ε2
+T
+1/4 ≤(c/T)1/4.
+(52)
+Remark 1 (on Lemma 3). The slower convergence in Lemma 3 compared to Lemma 2 is due to
+the max function not being differentiable in 0. In the case where the sequence {xT }T >0 is bounded
+away from zero, one falls back into the setting of Lemma 2 and the convergence is faster.
+22
+
+
+B.3
+Latent representation of the noise-free signals
+Definition 6 (latent signals). Let ϕ1, ..., ϕK be sequences of length T that are centered and orthonor-
+mal over time,
+⟨ϕk⟩= 0,
+⟨ϕjϕk⟩=
+1
+if j = k,
+0
+otherwise,
+(53)
+and assume that the centered noise-free signal of every trial can be written as
+v∗(ℓ) −⟨v∗(ℓ)⟩=
+K
+X
+k=1
+w(ℓ)
+k ϕk,
+w(ℓ)
+k
+:= d
+Covt
+
+v∗(ℓ), ϕk
+
+.
+(54)
+For a non-empty subset A ⊆[n], we write ¯wA
+k :=
+1
+|A|
+P
+ℓ∈A w(ℓ)
+k
+for the average weights, and
+¯wk := ¯w[n]
+k .
+Such a representation always exists: the centered noise-free signals v∗(ℓ) −⟨v∗(ℓ)⟩, ℓ∈[n], span a
+subspace of RT of dimension at most n, and applying the Gram-Schmidt procedure to them with the
+inner product ⟨xy⟩gives centered orthonormal sequences satisfying (54).
+Lemma 4 (latent form of the noise-free covariances). Under the representation of Definition 6, for
+any non-empty A, B ⊆[n],
+d
+Covt
+ v∗A, v∗B
+=
+K
+X
+k=1
+¯wA
+k ¯wB
+k ,
+in particular
+d
+Vart
+ v∗A
+=
+K
+X
+k=1
+ ¯wA
+k
+2 .
+(55)
+Proof. Averaging (54) over ℓ∈A gives v∗A −⟨v∗A⟩= P
+k ¯wA
+k ϕk, and similarly for B. Since
+d
+Covt is bilinear and invariant under the addition of constants,
+d
+Covt
+ v∗A, v∗B
+= d
+Covt
+
+
+K
+X
+j=1
+¯wA
+j ϕj,
+K
+X
+k=1
+¯wB
+k ϕk
+
+=
+K
+X
+j=1
+K
+X
+k=1
+¯wA
+j ¯wB
+k d
+Covt
+ ϕj, ϕk
+
+=
+K
+X
+k=1
+¯wA
+k ¯wB
+k ,
+(56)
+where the last equality uses (53), which gives d
+Covt
+ ϕj, ϕk
+
+= ⟨ϕjϕk⟩−⟨ϕj⟩⟨ϕk⟩= ⟨ϕjϕk⟩.
+B.4
+Trial-averaged noise ceiling
+In this section, we derive the closed-form expressions for the true noise ceiling for trial-averaged
+responses NCmean and its estimators d
+NC
+SHSB and d
+NC
+ATV.
+B.4.1
+True noise ceiling NCmean
+We recall that the true noise ceiling for trial-averaged responses is the correlation between the noise-
+free average and the recorded average, NCmean := [
+Corrt (¯v∗, ¯v), with ¯v∗:= v∗[n] and ¯v := v[n].
+We write
+¯σ2 := 1
+n
+n
+X
+ℓ=1
+σ2
+ℓ
+(57)
+for the noise variance averaged over trials and time.
+Proposition 1 (true noise ceiling, trial-averaged responses). Assume that there exists a constant
+a0 > 0 such that d
+Vart (¯v∗) ≥a0 for all T. Under Assumptions 1–4,
+NCmean =
+v
+u
+u
+t
+d
+Vart (¯v∗)
+d
+Vart (¯v∗) + ¯σ2/n
++ εT =
+v
+u
+u
+t
+PK
+k=1 ¯w2
+k
+PK
+k=1 ¯w2
+k + ¯σ2/n
++ εT ,
+(58)
+where the constant c of the error term only depends on M, C, K4 and a0, and not on n. The second
+expression holds under the representation of Definition 6.
+23
+
+
+Proof. We apply (45) of Corollary 1 with A = B = [n]. The shared noise of the full average with
+itself is
+s([n], [n]) = 1
+n2
+n
+X
+ℓ=1
+σ2
+ℓ= ¯σ2
+n ,
+(59)
+and d
+Covt (¯v∗, ¯v∗) = d
+Vart (¯v∗). Corollary 1 therefore gives
+NCmean =
+d
+Vart (¯v∗)
+r
+d
+Vart (¯v∗)
+
+d
+Vart (¯v∗) + ¯σ2/n
+ + εT =
+v
+u
+u
+t
+d
+Vart (¯v∗)
+d
+Vart (¯v∗) + ¯σ2/n
++ εT ,
+(60)
+which is the first expression in (58). The second expression follows from Lemma 4 with A = [n],
+d
+Vart (¯v∗) = P
+k ¯w2
+k.
+B.4.2
+Across-trial variance method d
+NC
+ATV
+We assume that each trial is centered over time before the estimator is computed, i.e. v(ℓ) is replaced
+by v(ℓ) −⟨v(ℓ)⟩. This is the centering step of the usual z-scoring of each run or subject; the division
+by the standard deviation is not needed. With the unbiased variance across trials at each time step,
+d
+Var
+u
+ℓ[vt] :=
+1
+n −1
+n
+X
+ℓ=1
+
+v(ℓ)
+t
+−¯vt
+2
+,
+(61)
+the ATV estimator of Table 1 is
+d
+NC
+ATV :=
+r
+max
+
+0, ˆF
+
+,
+ˆF := 1 −1
+n ·
+1
+T
+PT
+t=1 d
+Var
+u
+ℓ[vt]
+d
+Vart (¯v)
+,
+(62)
+with the convention d
+NC
+ATV = 0 if d
+Vart (¯v) = 0. For a quantity x(ℓ) defined for each trial, we write
+d
+Varℓ[x] := 1
+n
+Pn
+ℓ=1
+
+x(ℓ) −1
+n
+Pn
+ℓ′=1 x(ℓ′)2
+for its empirical variance across trials.
+Proposition 2 (ATV). Assume that there exists a constant a0 > 0 such that d
+Vart (¯v∗) ≥a0 for all T.
+Under Assumptions 1–4:
+(a) (general case)
+d
+NC
+ATV =
+v
+u
+u
+tmax
+ 
+0,
+P
+k ¯w2
+k −
+1
+n−1
+P
+k d
+Varℓ[wk]
+P
+k ¯w2
+k + ¯σ2/n
+!
++ εmax
+T
+;
+(63)
+(b) (units with signal) if there exists fmin > 0 such that
+P
+k ¯
+w2
+k−
+1
+n−1
+P
+k d
+Varℓ[wk]
+P
+k ¯
+w2
+k+¯σ2/n
+≥fmin for all
+T, then
+d
+NC
+ATV =
+sP
+k ¯w2
+k −
+1
+n−1
+P
+k d
+Varℓ[wk]
+P
+k ¯w2
+k + ¯σ2/n
++ εT .
+(64)
+The constant c of the error terms only depends on M, C, K4, a0 (and fmin in (b)), and not on n.
+Proof.
+(1) Rewriting the estimator After centering, ⟨v(ℓ)⟩= 0 for all ℓand ⟨¯v⟩= 0, so time
+averages of squares are variances over time. Since P
+ℓ
+
+v(ℓ)
+t
+−¯vt
+2
+= P
+ℓ
+
+v(ℓ)
+t
+2
+−n¯v2
+t ,
+1
+T
+T
+X
+t=1
+d
+Var
+u
+ℓ[vt] =
+1
+n −1
+ n
+X
+ℓ=1
+d
+Vart
+
+v(ℓ)
+−n d
+Vart (¯v)
+!
+.
+(65)
+24
+
+
+Hence ˆF = F
+
+ˆZT
+
+with
+ˆZT :=
+ 
+d
+Vart (¯v) , 1
+n
+n
+X
+ℓ=1
+d
+Vart
+
+v(ℓ)!
+,
+F(u1, u2) := 1 −u2 −u1
+(n −1)u1
+.
+(66)
+Using Cauchy-Schwarz, the second entry of ˆZT is at least the first one, which gives ˆF ≤1.
+(2) Population counterparts The first entry of ˆZT is a statistic of the form d
+Covt
+ xA, xB
+and
+the second one is the average of the n statistics d
+Vart
+ v(ℓ)
+. By Definition 5 and Lemma 4,
+their population counterparts are
+zT :=
+ X
+k
+¯w2
+k + ¯σ2
+n , 1
+n
+n
+X
+ℓ=1
+ X
+k
+
+w(ℓ)
+k
+2
++ σ2
+ℓ
+!!
+=
+ X
+k
+¯w2
+k + ¯σ2
+n ,
+X
+k
+¯w2
+k +
+X
+k
+d
+Varℓ[wk] + ¯σ2
+!
+,
+(67)
+where we used 1
+n
+P
+ℓ
+
+w(ℓ)
+k
+2
+= ¯w2
+k + d
+Varℓ[wk]. Therefore
+F (zT ) = 1 −
+1
+n−1
+P
+k d
+Varℓ[wk] + ¯σ2/n
+P
+k ¯w2
+k + ¯σ2/n
+=
+P
+k ¯w2
+k −
+1
+n−1
+P
+k d
+Varℓ[wk]
+P
+k ¯w2
+k + ¯σ2/n
+.
+(68)
+(3) Compact set Using Assumption 2, P
+k ¯w2
+k ≤
+1
+n
+P
+ℓ
+P
+k w(ℓ)2
+k
+≤maxℓ
+P
+k w(ℓ)2
+k
+=
+d
+Vart
+ v∗(ℓ)
+≤M 2.
+Moreover by Assumption 3, ¯σ2
+≤C.
+Therefore zT lies
+in K0 :=
+
+a0, M 2 + C
+
+×
+
+a0, M 2 + C
+
+.
+Additionally, since
+1
+n−1
+P
+k d
+Varℓ[wk] ≤
+1
+n
+P
+ℓ
+P
+k
+
+w(ℓ)
+k
+2
+≤M 2, F (zT ) ≥−M 2/a0.
+(4) Smoothness We write F = 1 −
+1
+n−1h with h(u1, u2) := u2−u1
+u1
+, which does not depend
+on n. h is infinitely differentiable on the open set {(u1, u2) : u1 > a0/4}, which contains
+the compact set (K0)a0/2. Hence h is uniformly continuous on (K0)a0/2 (since (K0)a0/2 is
+compact), and F is infinitely differentiable on any (K0)δ ⊆(K0)a0/2 with first and second
+derivatives bounded independently of n ≥2, since
+1
+n−1 ≤1.
+(5) Proof of (b) Let K := {u ∈K0 : F(u) ≥fmin}, which is compact and contains all zT ,
+and choose δ ≤a0/2 such that |h(x) −h(y)| ≤fmin/2 whenever x, y ∈(K0)a0/2 and
+|x −y| ≤δ (possible because h is uniformly continuous). Since
+1
+n−1 ≤1, δ does not
+depend on n, and F ≥fmin/2 on Kδ, so that G :=
+p
+max(0, F) =
+√
+F is infinitely
+differentiable on an open set containing Kδ. Moreover 0 ≤G
+
+ˆZT
+
+≤1 since ˆF ≤1, and
+0 ≤G (zT ) ≤1. Theorem 1 applied to G gives (b).
+(6) Proof of (a) F is not bounded near u1
+=
+0, so we first clip it:
+let
+˜F
+:=
+max
+ F, −1 −M 2/a0
+
+. Let K′ :=
+
+u ∈K0 : F(u) ≥−M 2/a0
+	
+, which is compact and
+contains all zT by (3), and choose δ ≤a0/2 as in (5), with 1/2 instead of fmin/2. On
+K′
+δ, F ≥−M 2/a0 −1/2, so ˜F = F on an open set containing K′
+δ, where it is infinitely
+differentiable. Moreover
+ ˜F
+
+ˆZT
+ ≤1 + M 2/a0 and
+ ˜F (zT )
+ ≤1 + M 2/a0. Theorem 1
+applied to ˜F gives E
+
+˜F
+
+ˆZT
+
+−F (zT )
+2
+≤c/T. Since ˜F and F coincide where they
+are positive, d
+NC
+ATV =
+r
+max
+
+0, ˜F
+
+ˆZT
+
+, and Lemma 3 with XT = ˜F
+
+ˆZT
+
+and
+xT = F (zT ) gives (a).
+25
+
+
+Remark 2. Normalization of the variance across trials If the variance across trials is computed with
+normalization 1/n instead of 1/(n −1), the same computation gives
+P
+k ¯
+w2
+k−1
+n
+P
+k d
+Varℓ[wk]+¯σ2/n2
+P
+k ¯
+w2
+k+¯σ2/n
+under the square root. Therefore it results in an additional term
+1
+n(n−1)
+P
+k d
+Varℓ[wk]+¯σ2/n2
+P
+k ¯
+w2
+k+¯σ2/n
+.
+B.4.3
+Split-half correlation with Spearman-Brown correction d
+NC
+SHSB
+In this section we assume that n ≥2 is even. We call a split a pair (A, B) of disjoint subsets with
+A ∪B = [n] and |A| = |B| = n/2. For a split, we write
+¯σ2
+A := 2
+n
+X
+ℓ∈A
+σ2
+ℓ
+(69)
+for the noise level of A (similarly for B), so that 1
+2
+ ¯σ2
+A + ¯σ2
+B
+
+= ¯σ2, and ˆρA,B := [
+Corrt
+ vA, vB
+for the correlation between the two half averages. The SHSB estimator of Table 1 for a single split is
+d
+NC
+SHSB
+A,B
+:=
+s
+max
+
+0,
+2ˆρA,B
+1 + ˆρA,B
+
+.
+(70)
+In practice, the estimator is usually computed for a collection S of r splits (all possible splits or r
+randomly selected ones) and averaged,
+d
+NC
+SHSB :=
+v
+u
+u
+u
+tmax
+
+0, 1
+r
+X
+(A,B)∈S
+2ˆρA,B
+1 + ˆρA,B
+
+.
+(71)
+Proposition 3 (SHSB). Let (A, B) be a split and assume that there exists a constant a0 > 0 such that
+d
+Vart
+ v∗A
+≥a0,
+d
+Vart
+ v∗B
+≥a0,
+d
+Covt
+ v∗A, v∗B
+≥0
+for all T.
+(72)
+Under Assumptions 1–4:
+(a) (general case)
+d
+NC
+SHSB
+A,B
+=
+s
+P
+k ¯w2
+k −∆w
+AB
+P
+k ¯w2
+k + ¯σ2/n −∆sd
+AB
++ εmax
+T
+,
+(73)
+where we used
+∆w
+AB := 1
+4
+X
+k
+ ¯wA
+k −¯wB
+k
+2 ,
+∆sd
+AB := 1
+4
+ sX
+k
+ ¯wA
+k
+2 + 2¯σ2
+A
+n
+−
+sX
+k
+ ¯wB
+k
+2 + 2¯σ2
+B
+n
+!2
+;
+(74)
+(b) (units with signal) if there exists fmin > 0 such that the argument of the square root in (73)
+is at least fmin for all T, then (73) holds with εT instead of εmax
+T
+;
+(c) (averages over splits) if (72) holds for every split of S,
+d
+NC
+SHSB =
+v
+u
+u
+t1
+r
+X
+(A,B)∈S
+P
+k ¯w2
+k −∆w
+AB
+P
+k ¯w2
+k + ¯σ2/n −∆sd
+AB
++ εmax
+T
+.
+(75)
+If moreover the argument of the square root in (75) is at least fmin > 0 for all T, the error
+term becomes εT as in (b).
+The constant c only depends on M, C, K4, a0 (and fmin in (b)-(c)), and not on n nor on the number
+r of splits.
+26
+
+
+Proof. Since ˆρA,B
+= u1/√u2u3 for ˆZT
+:=
+
+d
+Covt
+ vA, vB
+, d
+Vart
+ vA
+, d
+Vart
+ vB
+=:
+(u1, u2, u3), we have
+2ˆρA,B
+1+ˆρA,B = F
+
+ˆZT
+
+with
+F(u1, u2, u3) :=
+2u1
+u1 + √u2u3
+.
+(76)
+The two sets A and B are disjoint, so s(A, B) = 0, and
+s(A, A) = 4
+n2
+X
+ℓ∈A
+σ2
+ℓ= 2¯σ2
+A
+n ,
+s(B, B) = 2¯σ2
+B
+n .
+(77)
+As a consequence the population counterpart of ˆZT is
+zT = (z1, z2, z3) :=
+ X
+k
+¯wA
+k ¯wB
+k ,
+X
+k
+ ¯wA
+k
+2 + 2¯σ2
+A
+n ,
+X
+k
+ ¯wB
+k
+2 + 2¯σ2
+B
+n
+!
+.
+(78)
+Since |A| = |B|, ¯wk = 1
+2
+ ¯wA
+k + ¯wB
+k
+
+and 1
+2
+ ¯σ2
+A + ¯σ2
+B
+
+= ¯σ2, therefore
+z2 + z3 + 2z1 =
+X
+k
+ ¯wA
+k + ¯wB
+k
+2 + 2
+ ¯σ2
+A + ¯σ2
+B
+
+n
+= 4
+ X
+k
+¯w2
+k + ¯σ2
+n
+!
+.
+(79)
+Using this, we rewrite the denominator of F(zT ) as
+z1 + √z2z3 = z1 + 1
+2
+
+z2 + z3 −(√z2 −√z3)2
+= 1
+2 (2z1 + z2 + z3) −1
+2 (√z2 −√z3)2
+= 2
+ X
+k
+¯w2
+k + ¯σ2
+n −∆sd
+AB
+!
+.
+(80)
+The numerator can be developed as
+2
+X
+k
+¯wA
+k ¯wB
+k = 1
+2
+X
+k
+ ¯wA
+k + ¯wB
+k
+2 −
+ ¯wA
+k −¯wB
+k
+2
+= 2
+ X
+k
+¯w2
+k −∆w
+AB
+!
+.
+(81)
+Combining (81) and (80) shows that F(zT ) is equal to the argument of the square root in (73).
+To prove the proposition, we need to check that a clipped version of F satisfies the conditions of
+Lemma 2, and then use the results of Sec. B.2.
+(1) Compact set, smoothness and boundedness As in the proof of Corollary 1, z1 ≤M 2 and
+z2, z3 ∈
+
+a0, M 2 + C
+
+. Moreover, z1 ≥0 by (72) and, by the Cauchy-Schwarz inequality,
+z1 = P
+k ¯wA
+k ¯wB
+k ≤
+qP
+k
+ ¯wA
+k
+2 P
+k
+ ¯wB
+k
+2 ≤√z2z3. Hence zT lies in the compact set
+K :=
+
+0, M 2
+×
+
+a0, M 2 + C
+
+×
+
+a0, M 2 + C
+
+, and 0 ≤F (zT ) ≤1. We take δ := a0/8
+so that every point (u1, u2, u3) of Kδ satisfies u1 ≥−a0/8 and u2, u3 ≥7a0/8, and
+therefore lies in the open set
+O := {(u1, u2, u3) : u1 > −a0/4, u2 > 3a0/4, u3 > 3a0/4} .
+(82)
+On O, u1 + √u2u3 > a0/2 > 0, so that F is infinitely differentiable on O. Moreover,
+F > −1 on O: multiplying by the positive denominator, F(u1, u2, u3) > −1 is equivalent
+to 3u1 + √u2u3 > 0, which holds since 3u1 > −3a0/4 and √u2u3 > 3a0/4. To bound
+F
+
+ˆZT
+
+, we define ˜F := max (F, −1), with ˜F := 0 if u2u3 ≤0, and ˜F := −1 if
+u2u3 > 0 and u1 + √u2u3 = 0. It follows that ˜F = F on O, so that ˜F is infinitely
+differentiable on the open set O containing Kδ and
+ ˜F (zT )
+ ≤1. Moreover,
+ ˜F
+
+ˆZT
+ ≤1
+since ˆρA,B ∈[−1, 1] and
+2ρ
+1+ρ ≤1 for −1 < ρ ≤1. Hence ˜F, K, δ and U = 1 satisfy
+the conditions of Lemma 2. Finally, since ˜F and F coincide where they are positive,
+d
+NC
+SHSB
+A,B
+=
+r
+max
+
+0, ˜F
+
+ˆZT
+
+.
+27
+
+
+(2) Proof
+of
+(a)
+Theorem
+1
+applied
+to
+˜F
+with
+K,
+δ
+and
+U
+=
+1
+gives
+E
+
+˜F
+
+ˆZT
+
+−F (zT )
+2
+≤c/T, and Lemma 3 with XT = ˜F
+
+ˆZT
+
+and xT = F (zT )
+gives (a).
+(3) Proof of (b) Let ˜K := {u ∈K : F(u) ≥fmin}, which is compact and contains all zT .
+Since Kδ is a compact subset of O, on which F is continuously differentiable, L :=
+supu∈Kδ|∇F(u)| < ∞. We take ˜δ := min (δ, fmin/(2L)). For y ∈˜K˜δ, there exists
+x ∈˜K ⊂K with |x −y| ≤˜δ ≤δ. The segment between x and y lies in Kδ, and the mean
+value theorem gives |F(y)−F(x)| ≤L˜δ ≤fmin/2, so that F(y) ≥fmin/2. Hence, on the
+open set O ∩{F > fmin/4}, which contains ˜K˜δ, G :=
+r
+max
+
+0, ˜F
+
+=
+√
+F is infinitely
+differentiable. Moreover, 0 ≤G
+
+ˆZT
+
+≤1 and 0 ≤G (zT ) ≤1 by step (1). Theorem 1
+applied to G with ˜K, ˜δ and U = 1 gives (b).
+(4) Proof of (c) Write S = {(A1, B1), ..., (Ar, Br)}, and let ˆZ(j)
+T
+and z(j)
+T
+be the vectors
+defined at the beginning of the proof for the split (Aj, Bj), so that
+d
+NC
+SHSB = g
+
+1
+r
+r
+X
+j=1
+F
+
+ˆZ(j)
+T
+
+
+,
+g(x) :=
+p
+max(0, x),
+(83)
+We proceed in three steps: we first replace F by its clipped version ˜F in every split, then
+average the expansions of the individual splits, and finally apply g.
+(i) Clipping Let X := 1
+r
+P
+j F
+
+ˆZ(j)
+T
+
+and ˜X := 1
+r
+P
+j ˜F
+
+ˆZ(j)
+T
+
+. Since F ≤˜F and
+g is non-decreasing and takes values in [0, 1] on (−∞, 1], the difference DT :=
+g(X) −g( ˜X) satisfies −1 ≤DT ≤0, and DT = 0 unless F
+
+ˆZ(j)
+T
+
+< −1 for some
+j. By step (1), F > −1 on O ⊃Kδ, so this requires ˆZ(j)
+T
+/∈Kδ, and hence, since
+z(j)
+T
+∈K,
+ˆZ(j)
+T −z(j)
+T
+ > δ, for some j. We bound the probability of this event
+uniformly in r and n. Each entry of ˆZ(j)
+T −z(j)
+T
+is of the form
+4
+n2
+X
+ℓ∈A′
+X
+ℓ′∈B′
+
+d
+Covt
+
+v(ℓ), v(ℓ′)
+−Cov
+
+v(ℓ), v(ℓ′)
+,
+A′, B′ ∈{Aj, Bj},
+(84)
+and, by (4) of the proof of Theorem 1, each difference in the sum decomposes
+as Yℓℓ′ + Wℓℓ′ with E
+
+Y 2
+ℓℓ′
+
+≤c′
+1/T and E [|Wℓℓ′|] ≤c′
+2/T, where c′
+1 :=
+
+4M
+√
+C + √C2 + K4
+2
+and c′
+2 := C. Bounding the sum over A′ × B′ by the
+sum over all pairs (ℓ, ℓ′) ∈[n]2, which does not depend on j, every entry of every split
+satisfies
+maxj
+
+h
+ˆZ(j)
+T −z(j)
+T
+i
+q
+ ≤¯Y + ¯W, for q = 1, 2, 3,
+(85)
+¯Y := 4
+n2
+n
+X
+ℓ,ℓ′=1
+|Yℓℓ′|,
+¯W := 4
+n2
+n
+X
+ℓ,ℓ′=1
+|Wℓℓ′|,
+(86)
+where Minkowski’s inequality gives E
+ ¯Y 2
+≤16c′
+1/T. Additionally, E
+ ¯W
+
+≤4c′
+2/T.
+Since ˆZ(j)
+T −z(j)
+T
+has three entries, DT̸ = 0 implies ¯Y + ¯W >
+δ
+√
+3 (since we need at
+least one component q with
+
+h
+ˆZ(j)
+T −z(j)
+T
+i
+q
+ > δ/
+√
+3). Furthermore ¯Y + ¯W > δ/
+√
+3
+28
+
+
+requires ¯Y >
+δ
+2
+√
+3 or ¯W >
+δ
+2
+√
+3. Markov’s inequality then gives
+P (DT̸ = 0) ≤P
+
+¯Y >
+δ
+2
+√
+3
+
++ P
+
+¯W >
+δ
+2
+√
+3
+
+≤E
+ ¯Y 2
+δ2/12 + E
+ ¯W
+
+δ/(2
+√
+3)
+≤192c′
+1
+δ2T
++ 8
+√
+3c′
+2
+δT
+=: cD
+T .
+(87)
+Hence, since |DT | ≤1, |E [DT ]| ≤E|DT | ≤sup |DT | P(DT̸ = 0) ≤cD/T, and
+similarly E
+
+D2
+T
+
+≤cD/T.
+(ii) Averaging over splits By Theorem 1 applied to ˜F as in step (2), for every split,
+˜F
+
+ˆZ(j)
+T
+
+= F
+
+z(j)
+T
+
++ ε(j)
+T
+with
+E
+h
+ε(j)
+T
+i ≤c/T and E
+
+ε(j)
+T
+2
+≤c/T, where
+c is the same for all splits, since it only depends on M, C, K4 and a0. Averaging, we
+have
+˜X = ¯xT + ¯εT ,
+¯xT := 1
+r
+r
+X
+j=1
+F
+
+z(j)
+T
+
+,
+¯εT := 1
+r
+r
+X
+j=1
+ε(j)
+T ,
+(88)
+where ¯xT is the argument of the square root in (75).
+By the triangle inequal-
+ity |E [¯εT ]| ≤
+1
+r
+P
+j
+E
+h
+ε(j)
+T
+i ≤c/T, and by Minkowski’s inequality E
+
+¯ε2
+T
+
+≤
+ 
+1
+r
+P
+j
+s
+E
+
+ε(j)
+T
+2!2
+≤c/T.
+(iii) Square root In the general case, since E
+
+˜X −¯xT
+2
+= E
+
+¯ε2
+T
+
+≤c/T by (ii),
+Lemma 3 with XT = ˜X and xT = ¯xT gives g( ˜X) = g(¯xT ) + εmax
+T
+with |E [εmax
+T
+]| ≤
+(c/T)1/4 and E
+h
+(εmax
+T
+)2i
+≤(c/T)1/2. If ¯xT ≥fmin for all T, we apply Lemma 2
+with d = 1 instead. The expansion of (ii) has the form required by this lemma,
+with the random part YT := ¯εT −E [¯εT ] and the deterministic part WT := E [¯εT ]:
+we have E [YT ] = 0, E
+
+Y 2
+T
+
+≤E
+
+¯ε2
+T
+
+≤c/T and E [|WT |] = |E [¯εT ]| ≤c/T.
+We take K = [fmin, 1], which contains all ¯xT since 0 ≤F ≤1 at the population
+counterparts (step (1)), and δ = fmin/2. Then g is infinitely differentiable on the open
+set (fmin/4, ∞) ⊃Kδ, and 0 ≤g( ˜X), g(¯xT ) ≤1 since ˜X ≤1. Lemma 2 then gives
+g( ˜X) = g(¯xT ) + εT .
+Finally, d
+NC
+SHSB = g(X) = g(¯xT ) + εmax
+T
++ DT (respectively g(¯xT ) + εT + DT ). By
+(i), |E [DT ]| ≤cD/T and E
+
+D2
+T
+
+≤cD/T. By the triangle inequality for the bias and
+Minkowski’s inequality for the root mean squared error, adding DT to εT gives an error
+term of type εT with constant (√c + √cD)2. Adding DT to εmax
+T
+gives an error term of
+type εmax
+T
+with constant
+ c1/4 + max
+ cD, √cD
+4.
+Lemma 5 (average over all splits). Let S be the collection of all possible splits. Then
+1
+|S|
+X
+(A,B)∈S
+∆w
+AB =
+1
+n −1
+X
+k
+d
+Varℓ[wk] .
+(89)
+Hence, the average over all splits of the numerator of (73), P
+k ¯w2
+k −∆w
+AB, is exactly the numerator
+P
+k ¯w2
+k −
+1
+n−1
+P
+k d
+Varℓ[wk] of d
+NC
+ATV.
+29
+
+
+Proof. For a split (A, B) we define ϵA
+ℓ:= 1 if ℓ∈A and −1 otherwise. We develop
+1
+|S|
+X
+(A,B)∈S
+∆w
+AB = 1
+|S|
+X
+(A,B)∈S
+1
+4
+X
+k
+ ¯wA
+k −¯wB
+k
+2
+= 1
+4
+1
+|S|
+X
+(A,B)∈S
+X
+k
+ 
+2
+n
+X
+ℓ
+ϵA
+ℓw(ℓ)
+k
+!2
+= 1
+n2
+1
+|S|
+X
+(A,B)∈S
+X
+k
+
+X
+ℓ
+
+w(ℓ)
+k
+2
++
+X
+ℓ̸=ℓ′
+ϵA
+ℓϵA
+ℓ′w(ℓ)
+k w(ℓ′)
+k
+
+
+= 1
+n2
+X
+k
+
+X
+ℓ
+
+w(ℓ)
+k
+2
++
+X
+ℓ̸=ℓ′
+w(ℓ)
+k w(ℓ′)
+k
+1
+|S|
+X
+(A,B)∈S
+ϵA
+ℓϵA
+ℓ′
+
+.
+(90)
+By definition, ϵA
+ℓϵA
+ℓ′ is 1 if ℓand ℓ′ are either both in A or both in B; it is −1 otherwise. Using this
+we write
+1
+|S|
+X
+(A,B)∈S
+ϵA
+ℓϵA
+ℓ′ = 1
+|S|
+X
+(A,B)∈S
+1{ℓ,ℓ′∈A or ℓ,ℓ′∈B} −
+
+1 −1
+|S|
+X
+(A,B)∈S
+1{ℓ,ℓ′∈A or ℓ,ℓ′∈B}
+
+
+= 2
+|S|
+X
+(A,B)∈S
+1{ℓ,ℓ′∈A or ℓ,ℓ′∈B} −1 = 4 ·
+  n−2
+n/2−2
+
+  n
+n/2
+
+−1 = 4 · n/2(n/2 −1)
+n(n −1)
+−1
+= −
+1
+n −1.
+(91)
+Injecting (91) in (90),
+1
+|S|
+X
+(A,B)∈S
+∆w
+AB = 1
+n2
+X
+k
+
+X
+ℓ
+
+w(ℓ)
+k
+2
+−
+1
+n −1
+X
+ℓ̸=ℓ′
+w(ℓ)
+k w(ℓ′)
+k
+
+
+= 1
+n2
+X
+k
+
+
+n
+n −1
+X
+ℓ
+
+w(ℓ)
+k
+2
+−
+1
+n −1
+ X
+ℓ
+w(ℓ)
+k
+!2
+
+=
+1
+n −1
+X
+k
+
+1
+n
+X
+ℓ
+
+w(ℓ)
+k
+2
+−
+ 
+1
+n
+X
+ℓ
+w(ℓ)
+k
+!2
+
+=
+1
+n −1
+X
+k
+d
+Varℓ[wk] .
+(92)
+Remark 3 (comparison with ATV). For S being the collection of all splits, using Lemma 5,
+v
+u
+u
+t1
+r
+X
+(A,B)∈S
+P
+k ¯w2
+k −∆w
+AB
+P
+k ¯w2
+k + ¯σ2/n −∆sd
+AB
+≥
+v
+u
+u
+t1
+r
+X
+(A,B)∈S
+P
+k ¯w2
+k −∆w
+AB
+P
+k ¯w2
+k + ¯σ2/n
+=
+sP
+k ¯w2
+k −
+1
+n−1
+P
+k d
+Varℓ[wk]
+P
+k ¯w2
+k + ¯σ2/n
+.
+(93)
+This implies that, up to their error terms, d
+NC
+SHSB ≥d
+NC
+ATV. The equality holds if and only if
+∆sd
+AB = 0 for each split (A, B).
+30
+
+
+B.5
+Single-trial noise ceiling
+In this section, we derive the closed-form expressions for the true noise ceiling for single-trial
+responses NCsingle
+ℓ
+and its estimators d
+NC
+LOOC
+ℓ
+and d
+NC
+TTMC
+ℓ
+. We fix a trial ℓand assume n ≥2.
+We write
+v(−ℓ) := v[n]\{ℓ},
+v∗(−ℓ) := v∗[n]\{ℓ},
+¯w(−ℓ)
+k
+:= ¯w[n]\{ℓ}
+k
+,
+¯σ2
+(−ℓ) :=
+1
+n −1
+X
+ℓ′̸=ℓ
+σ2
+ℓ′
+(94)
+for the average of the other trials, its noise-free counterpart, its weights and its noise level.
+B.5.1
+True noise ceiling NCsingle
+The true noise ceiling for single-trial responses is the correlation between the noise-free signal and
+the recorded signal of the same trial, NCsingle
+ℓ
+:= [
+Corrt
+ v∗(ℓ), v(ℓ)
+.
+Proposition 4 (true noise ceiling, single-trial responses). Assume that there exists a constant a0 > 0
+such that d
+Vart
+ v∗(ℓ)
+≥a0 for all T. Under Assumptions 1–4,
+NCsingle
+ℓ
+=
+v
+u
+u
+t
+d
+Vart
+ v∗(ℓ)
+d
+Vart
+ v∗(ℓ)
++ σ2
+ℓ
++ εT =
+v
+u
+u
+u
+u
+t
+P
+k
+
+w(ℓ)
+k
+2
+P
+k
+
+w(ℓ)
+k
+2
++ σ2
+ℓ
++ εT ,
+(95)
+where the constant c of the error term only depends on M, C, K4 and a0. The second expression
+holds under the representation of Definition 6. In contrast to NCmean, the leading term does not
+depend on n: it is determined by the signal and the noise of trial ℓalone.
+Proof. We apply (45) of Corollary 1 with A = B = {ℓ}, for which s({ℓ}, {ℓ}) = σ2
+ℓ, and simplify
+as in the proof of Proposition 1. The second expression follows from Lemma 4 with A = {ℓ}.
+B.5.2
+Leave-one-out correlation d
+NC
+LOOC
+The LOOC estimator correlates trial ℓwith the average of the other trials, d
+NC
+LOOC
+ℓ
+:=
+[
+Corrt
+ v(ℓ), v(−ℓ)
+.
+Proposition 5 (LOOC). Assume that there exists a constant a0 > 0 such that d
+Vart
+ v∗(ℓ)
+≥a0 and
+d
+Vart
+ v∗(−ℓ)
+≥a0 for all T. Under Assumptions 1–4,
+d
+NC
+LOOC
+ℓ
+=
+P
+k w(ℓ)
+k
+¯w(−ℓ)
+k
+sP
+k
+
+w(ℓ)
+k
+2
++ σ2
+ℓ
+ P
+k
+
+¯w(−ℓ)
+k
+2
++
+¯σ2
+(−ℓ)
+n−1
+ + εT
+(96)
+where the constant c of the error term only depends on M, C, K4 and a0.
+Proof. We apply (44) of Corollary 1 with A = {ℓ} and B = [n] \ {ℓ}. The two sets are disjoint, so
+s(A, B) = 0, while s(A, A) = σ2
+ℓand
+s(B, B) =
+1
+(n −1)2
+X
+ℓ′̸=ℓ
+σ2
+ℓ′ =
+¯σ2
+(−ℓ)
+n −1.
+(97)
+Lemma 4 gives d
+Covt
+ v∗(ℓ), v∗(−ℓ)
+=
+P
+k w(ℓ)
+k
+¯w(−ℓ)
+k
+, d
+Vart
+ v∗(ℓ)
+=
+P
+k
+
+w(ℓ)
+k
+2
+and
+d
+Vart
+ v∗(−ℓ)
+= P
+k
+
+¯w(−ℓ)
+k
+2
+.
+Remark 4. In the limit of large n, d
+NC
+LOOC
+ℓ
+approaches
+NCsingle
+ℓ
+· cosk
+
+w(ℓ), w(−ℓ)
+≤NCsingle
+ℓ
+,
+(98)
+31
+
+
+up to an error term εT , and with
+cosk (x, y) :=
+P
+k xkyk
+pP
+k x2
+k
+P
+k y2
+k
+(99)
+the cosine similarity across k. The equality holds if and only if w(ℓ) = λ w(−ℓ) for some λ > 0,
+which is in general satisfied only in the homogeneous regime.
+B.5.3
+Trial-to-mean correlation d
+NC
+TTMC
+The TTMC estimator correlates trial ℓwith the average of all trials, including trial ℓitself,
+d
+NC
+TTMC
+ℓ
+:= [
+Corrt
+ v(ℓ), ¯v
+
+.
+Proposition 6 (TTMC). Assume that there exists a constant a0 > 0 such that d
+Vart
+ v∗(ℓ)
+≥a0 and
+d
+Vart (¯v∗) ≥a0 for all T. Under Assumptions 1–4,
+d
+NC
+TTMC
+ℓ
+=
+P
+k w(ℓ)
+k
+¯wk + σ2
+ℓ
+n
+sP
+k
+
+w(ℓ)
+k
+2
++ σ2
+ℓ
+  P
+k ¯w2
+k + ¯σ2
+n
+
++ εT
+(100)
+where the constant c of the error term only depends on M, C, K4 and a0.
+Proof. We apply (44) of Corollary 1 with A = {ℓ} and B = [n]. Now A ∩B = {ℓ}, so that
+s(A, B) = σ2
+ℓ
+n ,
+s(A, A) = σ2
+ℓ,
+s(B, B) = 1
+n2
+n
+X
+ℓ′=1
+σ2
+ℓ′ = ¯σ2
+n .
+(101)
+Lemma 4 gives d
+Covt
+ v∗(ℓ), ¯v∗
+= P
+k w(ℓ)
+k
+¯wk.
+Remark 5. In the limit of large n, d
+NC
+TTMC
+ℓ
+approaches
+NCsingle
+ℓ
+· cosk
+
+w(ℓ), w
+
+≤NCsingle
+ℓ
+,
+(102)
+up to an error term εT . Hence, similarly to d
+NC
+LOOC
+ℓ
+, d
+NC
+TTMC
+ℓ
+only converges to the true noise
+ceiling in the homogeneous regime.
+Remark 6. In the heterogeneous regime, d
+NC
+TTMC
+ℓ
+is obviously not an upper bound on the noise
+ceiling as it converges to a limit that is lower than NCsingle
+ℓ
+. Moreover, even in the homogeneous
+case,
+d
+NC
+TTMC
+ℓ
+= NCsingle
+ℓ
+·
+1 +
+σ2
+ℓ
+n P
+k w2
+k
+q
+1 +
+σ2
+n P
+k w2
+k
+|
+{z
+}
+γ
++εT ,
+(103)
+where γ can become smaller than 1 if 2σ2
+ℓ< σ2.
+B.5.4
+Leave-one-out prediction d
+NC
+LOOP
+ℓ
+Since LOOP involves a fitted regression, it does not admit a general closed form in our framework.
+We describe here its asymptotic behavior qualitatively. In contrast to the other estimators, LOOP
+predicts a unit from all units of the other trials. In this section we therefore keep the unit index
+i = 1, ..., m. The assumptions of Sec. B.2 are taken to hold for every unit, we allow the noise
+of different units of the same trial to be correlated. Similarly to Sec. B.4.2, we assume that each
+recording is centered over time.
+For a target unit i and trial ℓ, the p := m(n −1) predictors are the recordings v(ℓ′)
+j
+of all units
+j ∈[m] of all other trials ℓ′̸ = ℓ. A linear model with intercept is fitted by ordinary least squares
+(OLS) or ridge regression on a set of training time points, and d
+NC
+LOOP
+i,ℓ
+is the correlation between
+its prediction and v(ℓ)
+i
+on a test set of time points. Since the noise of different units of the same
+trial may be correlated, we extend Assumption 4 to pairs of units: for all units j, k and trials ℓ,
+supt
+P∞
+s=1
+Cov
+ η(ℓ)
+j,t η(ℓ)
+k,t, η(ℓ)
+j,sη(ℓ)
+k,s
+ < K4.
+32
+
+
+Large number of time points
+Let T and T ′ be the numbers of training and test time points, and
+X ∈RT ×p, X′ ∈RT ′×p the corresponding predictor matrices. We write χ(−ℓ) ⊂RT ′ the space
+spanned by the columns of X′ and P (−ℓ) for the orthogonal projection onto χ(−ℓ). We consider the
+limit T, T ′ →∞with p/T →0 and p/T ′ →0. Assuming the training and test points are chosen at
+random, σ2
+i,ℓand d
+Vart(v∗(ℓ)
+i
+) computed over T or T ′ are equivalent in this limit. The prediction ˆvi is
+therefore given by the orthogonal projection P (−ℓ)v(ℓ)
+i
+of the target onto χ(−ℓ). Since the noise η(ℓ)
+i
+of the target is independent of the predictors, the projection of the target is asymptotically equal to
+P (−ℓ)v∗(ℓ)
+i
+. The estimator d
+NC
+LOOP
+i,ℓ
+is then given by
+[
+Corrt
+
+v(ℓ)
+i , ˆv(ℓ)
+i
+
+=
+v
+u
+u
+u
+t
+d
+Vart
+
+P (−ℓ)v∗(ℓ)
+i
+
+d
+Vart
+
+v∗(ℓ)
+i
+
++ σ2
+i,ℓ
+=
+P (−ℓ)v∗(ℓ)
+i
+
+v∗(ℓ)
+i
+
+· NCsingle
+i,ℓ
+= cos
+
+α(ℓ)
+· NCsingle
+i,ℓ
+,
+(104)
+where |.| is the Euclidean norm, α(ℓ) is the angle between v∗(ℓ)
+i
+and χ(−ℓ), and the second equality
+holds up to the error term of NCsingle
+i,ℓ
+. d
+NC
+LOOP
+i,ℓ
+is therefore a lower bound on the single-trial noise
+ceiling, which is reached if and only if the noise-free target lies in the span of the predictors. Two
+effects make cos
+ α(ℓ)
+< 1. First, the predictors are noisy, therefore χ(−ℓ) is spanned by noisy
+versions of the reproducible responses rather than by the reproducible responses themselves. Second,
+in the heterogeneous regime v∗(ℓ)
+i
+is likely not contained in the span of the reproducible responses.
+In particular if K > p the latent signals ϕ1, ..., ϕK cannot be retrieved from {v∗ℓ′
+i }ℓ′̸=ℓ, i=1,...,m and
+it might not be possible to obtain v∗(ℓ)
+i
+= P
+k w(ℓ)
+ik ϕk from the reproducible signals. In this limit,
+d
+NC
+LOOP
+i,ℓ
+is at least as large as d
+NC
+LOOC
+i,ℓ
+.
+Large number of trials
+As n grows, with T/p →∞, both effects can decrease: the predictors
+contain more and more noisy copies of the same latent signals, making it possible to average
+out their noise, and the reproducible responses of the other trials span a growing subspace. α(ℓ)
+approaches the angle between v∗(ℓ)
+i
+and the span of the reproducible responses {v∗ℓ′
+i }ℓ′̸=ℓ, i=1,...,m,
+and d
+NC
+LOOP
+i,ℓ
+recovers the true noise ceiling whenever v∗(ℓ)
+i
+lies in this span. In contrast to d
+NC
+LOOC
+i,ℓ
+and d
+NC
+TTMC
+i,ℓ
+, the convergence of d
+NC
+LOOP
+i,ℓ
+to NCsingle
+i,ℓ
+is not limited to the homogeneous regime.
+Finite number of time points
+For finite T, the generalization error reduces the correlation on the
+test set. This generalization error is larger when units are very noisy and it grows with the number
+p = m(n −1) of predictors. For an increasing number of trials n at fixed T, d
+NC
+LOOP
+i,ℓ
+contains
+therefore both an increasing term due to the decay of α(ℓ) and a decreasing generalization term.
+When p/T is not small, it can fall below d
+NC
+LOOC
+i,ℓ
+, which has no fitted parameters. Ridge regression
+reduces the generalization error but replaces it by a bias.
+Extrapolation to n →∞
+These results explain why the dependence of LOOP on n has no simple
+universal form. The limit term depends, through the angle in (104), on how the latent signals of trial
+ℓare expressed by the other trials. In addition, at fixed T, the generalization error grows with n.
+Fitting d
+NC
+∞
+i,ℓ
+ 1 −e−n/τ0
+assumes a very fast saturation and ignores the generalization term, both
+of which lead to an underestimation of the noise ceiling.
+C
+Synthetic data parameters
+Table 4 gives all parameters used to generate the synthetic datasets used in Fig. 2. The parameters are
+defined in Sec. 3.4.
+D
+Empirical finite-T convergence
+In this section, we evaluate empirically the convergence rates of the noise ceiling estimators as the
+stimulus length T grows on the Sherlock dataset. Fig. 3 shows SHSB, ATV, LOOC and TTMC as a
+function of the stimulus length T. If an estimator is the sum of a leading term independent of T and
+33
+
+
+Table 4: Simulation parameters for each dataset.
+Dataset
+T
+n
+ρshared
+σ0
+s
+σw
+∆
+Signal
+THINGS fMRI1
+100
+12
+0.30
+4.00
+1.0
+1.00
+0
+Gaussian
+THINGS EEG2
+200
+80
+0.15
+2.75
+0.9
+1.00
+0
+Gaussian
+Sherlock V1
+1976
+16
+0.60
+0.60
+0.6
+2.00
+5
+BOLD-like
+Sherlock IT
+1976
+16
+0.60
+1.90
+1.2
+0.85
+5
+BOLD-like
+∆= 0: homogeneous regime; ∆> 0: heterogeneous regime.
+an error whose expectation is of order 1/T, fitting a + b T −p to its mean should give p ≈1 once T is
+large enough. This is what we observe for LOOC and TTMC on both V1 and IT, already for T < 100.
+SHSB and ATV behave differently: p is close to 1 in V1 but lower in IT. This is the transient regime
+described in Sec. 3.2. For units with a weak signal, the threshold of the square root first produces
+a positive bias of order T −1/4, and the 1/T rate is reached only once the finite-T fluctuations are
+small compared to the signal. In V1, where the signal is strong, most voxels are already in the 1/T
+regime over the range of T shown. In IT, where the signal is weaker, the average over voxels mixes
+voxels with a negative bias of order 1/T and voxels with a positive bias of order T −1/4. The result is
+a negative bias that decays more slowly than 1/T.
+20
+40
+60
+80
+100
+Stimulus length T
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Noise Ceiling Value
+V1̂
+NC
+SHSB
+   p = 0.99 ± 0.14̂
+NC
+ATV
+   p = 0.98 ± 0.13̂
+NC
+LOOC
+   p = 1.11 ± 0.27̂
+NC
+TTMC
+   p = 1.08 ± 0.22
+20
+40
+60
+80
+100
+Stimulus length T
+IT̂
+NC
+SHSB
+   p = 0.60 ± 0.24̂
+NC
+ATV
+   p = 0.58 ± 0.22̂
+NC
+LOOC
+   p = 1.19 ± 0.27̂
+NC
+TTMC
+   p = 0.96 ± 0.14
+Figure 3: Convergence of the estimators with the stimulus length T on the Sherlock dataset.
+Each cross is the average value of an estimator computed on 100 time windows of length T and
+averaged over voxels. All 16 subjects are used at every T, so that only the stimulus length T varies.
+d
+NC
+LOOC and d
+NC
+TTMC are averaged over every held-out subject. For each estimator, the mean
+curve is fitted using d
+NC(T) = a + b T −p (black dashed lines), where a is the asymptote reached at
+large T (gray dashed lines) and p the rate of convergence. The legend gives p with a 95% confidence
+interval (±1.96 standard errors, from the covariance of the least-squares fit).
+E
+Noise ceiling computation checklist
+We list here common pitfalls when computing noise ceilings, and how to avoid them.
+SHSB and ATV
+• Square root: ATV and SHSB both contain a square root. This square root is necessary
+when the brain score is computed as a Pearson correlation but it is often omitted (van Bree
+et al., 2025). The square root should not be applied when the brain score is computed as an
+R2.
+ATV
+• Centering: The recordings must be centered over time for each trial before the variance
+across trials is computed.
+• Normalization: The variance across trials must be computed with the unbiased normaliza-
+tion 1/(n −1). With 1/n, the estimator is biased upwards.
+34
+
+
+SHSB
+• Averaging over splits: For SHSB to be a good estimation of the noise ceiling, it needs to be
+averaged over many splits. To avoid introducing additional biases, this averaging should be
+performed after the
+2ρ
+1+ρ correction but before the thresholding and square root.
+• Odd number of trials: For n odd, ATV should be preferred to SHSB.
+TTMC
+• Incorrect upper bound: When trials correspond to different subjects, TTMC should not be
+used, and should especially not be considered as an upper bound on the noise ceiling.
+LOOP
+• Independence of training and test sets: With autocorrelated recordings, randomly selected
+training and test time points are correlated. The test set should instead consist of blocks
+of consecutive time points, separated from the training set by unused gaps longer than the
+autocorrelation of the signal and noise. The same applies when fitting encoding models.
+• Preprocessing: Some preprocessing steps, such as high-pass filters, spread information
+across time points, and can therefore introduce correlations between training and test sets.
+They should be applied to each set separately.
+• Selecting among estimators: When taking, for each unit, the highest of LOOC, LOOP and
+its variants, the selection must be made on a validation set distinct from the test set, to avoid
+biasing the estimate upwards.
+Reporting brain scores
+• Lower bounds: When only a lower bound on the noise ceiling is available, the normalized
+brain score should be reported as an interval, from the unnormalized score to the score
+normalized by the lower bound, clipped at 1.
+35
